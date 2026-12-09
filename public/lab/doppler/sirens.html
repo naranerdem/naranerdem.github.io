@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="mn">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Доплер эффект</title>
+  <script type="text/javascript" src="sirens.js"></script>
+  <link rel="stylesheet" href="doppler.css">
+</head>
+
+<body>
+  <nav aria-label="Лабораторийн холбоос" style="box-sizing:border-box;height:32px;padding:6px 10px;font:14px/20px sans-serif"><a href="./" style="color:#9bd9e9;text-decoration:none">‹ Доплер эффект</a> <a href="../" style="color:#9bd9e9;text-decoration:none;margin-left:16px">Лаборатори</a></nav>
+
+
+  <div id="TEXT1" class="textcontainer">
+    <div>
+      <label class="left">ажиглагчын зай</label>
+      <input type="number" id="DIST" name="DIST" onchange="dist_change()" />
+      <label >м</label>
+    </div>
+    <button id ="MUTE" class="button" onclick="mute()">&#x1f507;</button>
+  </div>
+
+  <div id="CCONT" width="300" height="300" class="canvascontainer">
+    <canvas id="canvas" width="300" height="200" class="canvas" onclick="startstop()">
+      Error: Browser does not support canvas element.
+    </canvas>
+  </div>
+
+  <div id="TEXT2" class="textcontainer">
+    <div>
+      <label class="left">машины хурд</label>
+      <input type="number" id="SPEED" name="SPEED" onchange="speed_change()" />
+      <label>км/цаг</label>
+    </div>
+    <button id ="STOP" class="button" onclick="restart()">&#8634;</button>
+  </div> 
+
+  <script>
+    var context = new AudioContext();
+    var oscillator = context.createOscillator();
+    var oscillatorx = context.createOscillator();
+    var gainL = context.createGain();
+    var gainR = context.createGain();
+    var merger = new ChannelMergerNode(context, { numberOfInputs: 2 });
+    var canvas = document.getElementById('canvas');
+    var ctx = canvas.getContext('2d');
+    var speeder = document.getElementById("SPEED");
+    var dister = document.getElementById("DIST");
+    var vpadding = 112;
+    var wav_style = 'rgba(200, 200, 0,'; //Waves
+    var emi_style = 'rgba(240, 240, 0, .7)'; //Emitter
+    var emi_rad = 3;
+    var rec_style = 'rgba(0, 222, 222, 1)'; //Reciever
+    var recc_style = 'rgba(0, 255, 255, 1)'; //Reciever
+    var rec_rad = 3;
+    var sHeight, sWidth;
+    var v = 20;
+    var c = 343;
+    var x0 = 150;
+    var y0 = 150;
+    var width = 2000;
+    var h = 20;
+    var Ex = -width/2;
+    var Ey = 0 ;
+    var Rx = -width*.4;
+    var Ry = h;
+    var rescale = 1.7;
+    var ring = 0;
+    var begin = 1;
+    var sound = 1;
+    var timer;
+    var speed = 30;
+    var t = 0;
+    var dt = speed*0.001;
+    var steps = 0;
+    var skip = 20;
+    var freq = 350;
+    var freq1 = 650; //650-750
+    var freq2 = 900; // 900-1000
+    var t1 = .6;
+    var t2 = .6;
+    var tp = t1 + t2;
+    var freqq,freqqq;
+    var wavmaxlen = 40;
+    var wavlen = 15;
+    var wavt = [];
+    var wavx = [];
+    var wavy = [];
+    var wavcnt = 0;
+    var gleft = 1;
+    var gright = 1;
+    var amp = 0;
+
+    var vv = v*v;
+    var cc = c*c;
+    var ww = cc - vv;
+
+    init();
+    document.addEventListener("visibilitychange", function () { if (document.hidden) stop(); });
+    window.addEventListener("pagehide", function () { stop(); });
+  </script>
+</body>
+
+</html>
