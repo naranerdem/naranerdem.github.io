@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="mn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Дууны долгион · Наран Эрдэм</title>
+  <link rel="stylesheet" href="../style.css?v=1">
+  <script defer src="model.js?v=1"></script>
+  <script defer src="app.js?v=1"></script>
+</head>
+<body>
+  <main class="tool recorder">
+    <header class="topline"><a class="back" href="../">‹ Лаборатори</a><h1>Дууны долгион</h1></header>
+    <section class="controls recorder-controls" aria-label="Дуу бичих, сонсох">
+      <div class="actions">
+        <button id="recordButton" class="primary" type="button" aria-pressed="false">● Бичих (3 сек)</button>
+        <button id="playButton" type="button" disabled>▶ Сонсох</button>
+      </div>
+      <div class="slider-group">
+        <div class="slider-heading"><label for="volumeSlider">Чанга–сул</label><output id="volumeReadout" for="volumeSlider">65%</output></div>
+        <input type="range" id="volumeSlider" min="0" max="100" step="1" value="65">
+      </div>
+    </section>
+    <p id="status" class="status" role="status"></p>
+    <section class="chart" aria-labelledby="waveTitle">
+      <div class="chart-heading"><h2 id="waveTitle">Долгион</h2><button type="button" id="zoomButton" disabled>Томруулах</button></div>
+      <canvas id="waveCanvas" tabindex="0" role="img" aria-label="Бичсэн дууны далайц ба хугацаа"></canvas>
+      <div class="chart-foot"><span id="waveCaption"></span><span id="waveHint">Бичих товчийг дарна уу</span></div>
+    </section>
+    <details id="settings">
+      <summary>Тохиргоо</summary>
+      <div class="setting-controls">
+      <div class="slider-group">
+        <div class="slider-heading"><label for="durationSlider">Бичлэгийн хугацаа</label><output id="durationReadout" for="durationSlider">3 сек</output></div>
+        <input type="range" id="durationSlider" min="1" max="4" step="1" value="3">
+      </div>
+      <div class="slider-group">
+        <div class="slider-heading"><label for="verticalScaleSlider">Босоо масштаб</label><output id="verticalScaleReadout" for="verticalScaleSlider">Автомат</output></div>
+        <input type="range" id="verticalScaleSlider" min="0" max="50" step="1" value="0">
+      </div>
+      </div>
+    </details>
+    <p class="privacy">Бичлэг зөвхөн энэ хуудсанд түр хадгалагдана. Интернэтээр илгээхгүй.</p>
+  </main>
+</body>
+</html>
