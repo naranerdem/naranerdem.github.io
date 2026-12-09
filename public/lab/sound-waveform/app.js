@@ -13,7 +13,12 @@
     micUnavailable:"Энэ хөтөч микрофоны бичлэгийг дэмжихгүй эсвэл HTTPS шаардлагатай.",
     micFailed:"Бичлэг эхэлсэнгүй. Микрофоноо шалгаад дахин оролдоно уу.",
     playFailed:"Авиа тоглуулах боломжгүй. Дахин оролдоно уу.",
-    cancelled:"Бичлэг эхлэхээс өмнө цуцаллаа."
+    cancelled:"Бичлэг эхлэхээс өмнө цуцаллаа.",
+    preparing:"Микрофон бэлдэж байна…", waiting:"Микрофоноос дуу хүлээж байна…",
+    timeout:"Микрофон хариу өгөхгүй байна. Тохиргооноос өөр микрофон сонгоод дахин оролдоно уу.",
+    stalled:"Бичлэг тасалдлаа. Хүлээн авсан хэсгийг хадгаллаа.",
+    selectMic:"Тохиргооноос ашиглах микрофоноо сонгоно уу.",
+    autoMic:"Автомат (суурилуулсан микрофоныг давуу сонгоно)", unknownMic:"Микрофон"
   };
   const state={duration:3, verticalScale:"auto", volume:65, zoom:false, cursor:0,
     statusKey:"", statusDetail:"", micPending:false, recording:null};
@@ -35,16 +40,67 @@
     $("playButton").textContent=t(playback.audio||playback.pending?"stop":"play");
     $("playButton").setAttribute("aria-pressed",String(Boolean(playback.audio||playback.pending)));
     $("durationSlider").disabled=busy;
+    $("microphoneSelect").disabled=busy;
     $("durationSlider").value=String(state.duration);
     $("durationReadout").textContent=state.duration+" сек";
     $("volumeReadout").textContent=state.volume+"%";
     $("zoomButton").disabled=busy||!recorded;
     $("zoomButton").textContent=t(state.zoom?"zoomOut":"zoom");
-    const status=state.recording?t("recording"):state.micPending?t("requesting"):
-      (state.statusKey?t(state.statusKey)+(state.statusKey==="recorded"&&recorded?" ("+seconds(recorded.duration)+")":"")+
+    const status=state.recording?(state.recording.written?
+      t("recording")+" · "+fixed(state.recording.written/state.recording.sampleRate,1)+" / "+seconds(state.recording.seconds):
+      t("waiting")):state.micPending?t(state.statusKey||"requesting"):
+      (state.statusKey?t(state.statusKey)+((state.statusKey==="recorded"||state.statusKey==="stalled")&&recorded?" ("+seconds(recorded.duration)+")":"")+
       (state.statusDetail?" ["+state.statusDetail+"]":""):"");
     if($("status").textContent!==status)$("status").textContent=status;
   }
+  // Device labels may be hidden until permission is granted. Never request
+  // microphone access just to populate the list.
+  let audioInputs=[], chosenInput="", inputRefresh=0;
+  const isMac=/Mac/i.test(navigator.platform||"") && !(navigator.maxTouchPoints>1);
+  const builtIn=d=>/macbook|imac|mac studio|mac mini|built[ -]?in|internal|integrated|суурилуулсан/i.test(d.label||"") &&
+    !/iphone|continuity/i.test(d.label||"");
+  const phone=d=>/iphone|continuity/i.test(d.label||"");
+  function automaticInput() {
+    const internal=audioInputs.find(d=>d.deviceId!=="default"&&d.deviceId!=="communications"&&builtIn(d)) ||
+      audioInputs.find(builtIn);
+    if(internal) return internal.deviceId;
+    // A known phone default on a Mac should not wake the phone without an
+    // explicit selection. On phones themselves their own mic is legitimate.
+    if(isMac && audioInputs.length && phone(audioInputs[0])) {
+      const alternative=audioInputs.find(d=>d.deviceId!=="default"&&d.deviceId!=="communications"&&d.label&&!phone(d));
+      return alternative?.deviceId || null;
+    }
+    return "";
+  }
+  function updateInputList() {
+    const select=$("microphoneSelect");
+    select.replaceChildren();
+    const auto=document.createElement("option");
+    auto.value="";auto.textContent=t("autoMic");select.appendChild(auto);
+    let n=0;
+    for(const d of audioInputs) {
+      if(!d.deviceId||d.deviceId==="default"||d.deviceId==="communications")continue;
+      const option=document.createElement("option");
+      option.value=d.deviceId;option.textContent=d.label||t("unknownMic")+" "+(++n);
+      select.appendChild(option);
+    }
+    if(chosenInput&&!audioInputs.some(d=>d.deviceId===chosenInput)) chosenInput="";
+    select.value=chosenInput;
+  }
+  async function refreshInputs() {
+    if(!navigator.mediaDevices?.enumerateDevices)return;
+    const ticket=++inputRefresh;
+    try {
+      const list=await navigator.mediaDevices.enumerateDevices();
+      if(ticket!==inputRefresh)return;
+      audioInputs=list.filter(d=>d.kind==="audioinput");
+      updateInputList();
+    }catch(_){/* Permission may limit the available list. */}
+  }
+  $("microphoneSelect").addEventListener("change",event=>{chosenInput=event.target.value;});
+  $("settings").addEventListener("toggle",()=>{if($("settings").open)refreshInputs();});
+  navigator.mediaDevices?.addEventListener?.("devicechange",refreshInputs);
+  refreshInputs();
   const LEFT=52, RIGHT=14;
   function drawWave(){
     const canvas=$("waveCanvas"), rect=canvas.getBoundingClientRect();
@@ -63,7 +119,8 @@
       for(let i=0;i<bins;i++)peak=Math.max(peak,Math.abs(envelope.minima[i]),Math.abs(envelope.maxima[i]));
     }
     const scale=state.verticalScale==="auto"&&!source.samples.length?1:model.waveformScale(Math.min(1,peak),state.verticalScale);
-    $("verticalScaleReadout").textContent=state.verticalScale==="auto"?"Автомат (×"+fixed(scale,1)+")":"×"+fixed(scale,1);
+    const scaleText=state.verticalScale==="auto"?"Автомат (×"+fixed(scale,1)+")":"×"+fixed(scale,1);
+    if($("verticalScaleReadout").textContent!==scaleText)$("verticalScaleReadout").textContent=scaleText;
     ctx.lineWidth=1;ctx.strokeStyle="#35414c";
     for(let i=0;i<=4;i++){const y=top+(bottom-top)*i/4;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();}
     ctx.font="12px system-ui, sans-serif";ctx.fillStyle="#b7c4d1";ctx.textAlign="right";
@@ -163,6 +220,7 @@
   }
 
   function releaseMedia(owner) {
+    clearTimeout(owner.deadline);
     const stream = owner.stream, context = owner.context;
     owner.stream = null; owner.context = null;
     if (stream) for (const track of stream.getTracks()) track.stop();
@@ -190,8 +248,8 @@
       recorded = { id: "recorded", samples: mic.buffer.slice(0, mic.written), sampleRate: mic.sampleRate,
         duration: mic.written / mic.sampleRate };
       state.cursor = recorded.duration / 2;
-      state.statusKey = reason === "hidden" ? "hidden" : "recorded";
-    } else state.statusKey = reason === "hidden" ? "hidden" : "short";
+      state.statusKey = reason === "hidden" ? "hidden" : reason === "stalled" ? "stalled" : "recorded";
+    } else state.statusKey = reason === "hidden" ? "hidden" : reason === "stalled" ? "timeout" : "short";
     renderControls(); requestDraw();
   }
 
@@ -223,32 +281,57 @@
     if (!navigator.mediaDevices?.getUserMedia || !AudioContextClass || !window.AudioWorkletNode) {
       state.statusKey = "micUnavailable"; renderControls(); return;
     }
+    const requestedInput=chosenInput||automaticInput();
+    if(requestedInput===null){state.statusKey="selectMic";$("settings").open=true;renderControls();return;}
     state.micPending = true;
+    state.statusKey="requesting";
     const ticket = ++pendingMicTicket;
     renderControls();
-    const attempt = { context: null, stream: null };
+    const attempt = { context: null, stream: null, deadline: null };
     pendingMicSession = attempt;
+    const armStartupTimeout=ms=>{
+      clearTimeout(attempt.deadline);
+      attempt.deadline=setTimeout(()=>{
+        if(ticket!==pendingMicTicket||pendingMicSession!==attempt)return;
+        pendingMicTicket++;state.micPending=false;releasePendingMic();
+        state.statusKey="timeout";renderControls();requestDraw();
+      },ms);
+    };
+    armStartupTimeout(30000);
     try {
       // Both calls originate in the user gesture (important on mobile browsers).
       attempt.context = new AudioContextClass();
       const resume = Promise.resolve(attempt.context.resume()).then(() => null, error => error);
-      const permission = navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, video: false
-      });
+      const audio={echoCancellation:false,noiseSuppression:false,autoGainControl:false};
+      if(requestedInput)audio.deviceId={exact:requestedInput};
+      const permission=navigator.mediaDevices.getUserMedia({audio,video:false});
       attempt.stream = await permission;
       if (ticket !== pendingMicTicket) return;
+      // Once permission is granted the browser may expose additional labels.
+      // If its previously unlabeled default was a Continuity mic, do not
+      // proceed to record it or silently open a second microphone.
+      const track=attempt.stream.getAudioTracks()[0];
+      if(!chosenInput&&isMac&&phone(track||{})) {
+        state.statusKey="selectMic";state.micPending=false;
+        $("settings").open=true;
+        refreshInputs();
+        renderControls();return;
+      }
+      state.statusKey="preparing";renderControls();
+      armStartupTimeout(6000);
+      refreshInputs();
       const resumeError = await resume;
       if (resumeError) throw resumeError;
       if (ticket !== pendingMicTicket) return;
       if (!attempt.context.audioWorklet) throw new Error("unsupported");
-      await attempt.context.audioWorklet.addModule("microphone-worklet.js?v=1");
+      await attempt.context.audioWorklet.addModule("microphone-worklet.js?v=2");
       if (ticket !== pendingMicTicket) return;
       if (!Number.isFinite(attempt.context.sampleRate) || attempt.context.sampleRate < 8000 || attempt.context.sampleRate > 192000) throw new Error("unsupported");
       const mic = {
         context: attempt.context, stream: attempt.stream, seconds: state.duration,
         sampleRate: attempt.context.sampleRate,
         buffer: new Float32Array(Math.round(attempt.context.sampleRate * state.duration)),
-        written: 0, source: null, worklet: null, sink: null, timer: null,
+        written: 0, source: null, worklet: null, sink: null, timer: null, deadline: null, nextDraw: 0,
       };
       mic.worklet = new AudioWorkletNode(mic.context, "sol-short-mic", {
         numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
@@ -265,25 +348,44 @@
           const remaining = mic.buffer.length - mic.written;
           const length = Math.min(remaining, data.samples.length);
           mic.buffer.set(data.samples.subarray(0, length), mic.written);
+          const first=mic.written===0;
           mic.written += length;
+          if(mic.written>=mic.buffer.length){finishMic(mic,"limit");return;}
+          if(first&&length){
+            clearTimeout(mic.deadline);
+            mic.deadline=setTimeout(()=>finishMic(mic,"stalled"),(mic.seconds+1)*1000);
+          }
+          // Paint from delivered audio, not only the periodic UI timer.
+          // Coalesce and bound full-waveform redraws to about 20 Hz.
+          const now=performance.now();
+          if(first||now>=mic.nextDraw){
+            mic.nextDraw=now+50;
+            renderControls();requestDraw();
+          }
         } else if (data?.type === "ended") finishMic(mic, data.reason);
       };
+      mic.worklet.onprocessorerror=()=>finishMic(mic,"stalled");
       mic.stream.getAudioTracks().forEach(track => track.addEventListener("ended", () => {
-        if (state.recording === mic) finishMic(mic);
+        if (state.recording === mic) finishMic(mic,"stalled");
       }));
       state.recording = mic;
       state.micPending = false;
       pendingMicSession = null;
+      clearTimeout(attempt.deadline);
       attempt.context = null; attempt.stream = null; // Ownership transferred to active mic.
       state.zoom = false;
+      recorded=null;state.cursor=0;
       mic.timer = setInterval(() => { renderControls(); requestDraw(); }, 100);
-      mic.deadline = setTimeout(() => finishMic(mic, "limit"), (mic.seconds + 1) * 1000);
+      mic.deadline = setTimeout(() => finishMic(mic, "stalled"), 3500);
       renderControls(); requestDraw();
     } catch (error) {
       if (ticket === pendingMicTicket) {
         state.micPending = false;
         state.statusKey = error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError" ?
           "denied" : error?.message === "unsupported" ? "micUnavailable" : "micFailed";
+        if(error?.name==="OverconstrainedError"||error?.name==="NotFoundError"){
+          state.statusKey="selectMic";$("settings").open=true;refreshInputs();
+        }
         renderControls();
       }
     } finally {

@@ -34,21 +34,24 @@ const run=async(read,assert)=>{
   const recorderHtml=read("sound-waveform/index.html");
   assert.ok(recorderHtml.indexOf('id="volumeSlider"')<recorderHtml.indexOf('id="settings"'));
   assert.match(recorderHtml.slice(recorderHtml.indexOf('id="settings"')),/id="verticalScaleSlider"/);
-  function harness(kind,{permissionPending=false}={}){
+  function harness(kind,{permissionPending=false,devices=[],platform="",trackLabel=""}={}){
     const elements=new Map(),frames=[],timers=new Map(),events=[],media=[],captures=[];
-    let next=0,grant;
+    let next=0,grant,clock=0;
+    const timeouts=new Map(),constraints=[],strokes=[];
     const ctx2d=Object.fromEntries(["setTransform","clearRect","beginPath","moveTo","lineTo","stroke","fillText","save","rect","clip","restore"].map(k=>[k,()=>{}]));
+    ctx2d.stroke=()=>strokes.push("stroke");
     const element=id=>{
       if(!elements.has(id)){
         const listeners=new Map();
         elements.set(id,{textContent:"",disabled:false,value:"",width:0,height:0,
           addEventListener(k,f){listeners.set(k,f);},
           fire(k,params={}){assert.ok(listeners.has(k),id+" "+k);if(params.value!==undefined)this.value=params.value;return listeners.get(k)({target:this,type:k,detail:1,button:0,isPrimary:true,...params});},
+          children:[],replaceChildren(){this.children=[];},appendChild(node){this.children.push(node);},
           setAttribute(){},setPointerCapture(){},getContext(){return ctx2d;},getBoundingClientRect(){return {width:600,height:420,left:0};}
         });
       }return elements.get(id);
     };
-    const track={stop(){events.push("track.stop");},addEventListener(){}},stream={getTracks(){return[track];},getAudioTracks(){return[track];}};
+    const track={label:trackLabel,stop(){events.push("track.stop");},addEventListener(){}},stream={getTracks(){return[track];},getAudioTracks(){return[track];}};
     const param=()=>({setValueAtTime(){},setTargetAtTime(){},cancelScheduledValues(){}});
     class AudioContext{
       constructor(){this.sampleRate=48000;this.currentTime=0;this.state="suspended";this.destination={};this.audioWorklet={addModule:async()=>{}};}
@@ -62,16 +65,17 @@ const run=async(read,assert)=>{
       constructor(context,name,opts){this.options=opts;this.port={onmessage:null,postMessage(){}};captures.push(this);}
       connect(){}disconnect(){}
     }
-    const document={getElementById:element,addEventListener(){},createElement(name){assert.equal(name,"audio");
+    const document={getElementById:element,addEventListener(){},createElement(name){if(name==="option")return {value:"",textContent:""};assert.equal(name,"audio");
       const a={currentTime:0,volume:1,play(){events.push("audio.play");return Promise.resolve();},pause(){events.push("audio.pause");},removeAttribute(){},load(){}};
       media.push(a);return a;}};
     const raf=f=>frames.push(f), timer=f=>{const i=++next;timers.set(i,f);return i;},clear=i=>timers.delete(i);
     const window={PitchModel:pitch,WaveformModel:wave,AudioContext,AudioWorkletNode,devicePixelRatio:1,requestAnimationFrame:raf,addEventListener(){}};
-    const navigator={mediaDevices:{getUserMedia(){events.push("mic.permission");return permissionPending?new Promise(r=>{grant=r;}):Promise.resolve(stream);}}};
+    const navigator={platform,mediaDevices:{enumerateDevices:async()=>devices,getUserMedia(c){constraints.push(c);events.push("mic.permission");return permissionPending?new Promise(r=>{grant=r;}):Promise.resolve(stream);}}};
+    const timeout=f=>{const i=++next;timeouts.set(i,f);return i;},clearTimeoutTest=i=>timeouts.delete(i);
     const URL={createObjectURL(){return "blob:test";},revokeObjectURL(){events.push("url.revoke");}};
-    Function("window","document","navigator","AudioWorkletNode","URL","Blob","requestAnimationFrame","setInterval","clearInterval","setTimeout","clearTimeout",read(kind+"/app.js"))(window,document,navigator,AudioWorkletNode,URL,globalThis.Blob||function(){},raf,timer,clear,timer,clear);
+    Function("window","document","navigator","AudioWorkletNode","URL","Blob","requestAnimationFrame","setInterval","clearInterval","setTimeout","clearTimeout","performance",read(kind+"/app.js"))(window,document,navigator,AudioWorkletNode,URL,globalThis.Blob||function(){},raf,timer,clear,timeout,clearTimeoutTest,{now:()=>clock});
     const draw=()=>{for(const f of frames.splice(0))f();};
-    return {element,draw,events,captures,media,grant:()=>grant(stream),tick(seconds){for(const a of media)a.currentTime=seconds;for(const f of [...timers.values()])f();draw();}};
+    return {element,draw,events,captures,media,constraints,strokes,grant:()=>grant(stream),advance(ms){clock+=ms;},expire(){for(const f of [...timeouts.values()])f();draw();},tick(seconds){for(const a of media)a.currentTime=seconds;for(const f of [...timers.values()])f();draw();}};
   }
   const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
   const p=harness("sound-pitch");p.draw();
@@ -87,10 +91,17 @@ const run=async(read,assert)=>{
   r.element("recordButton").fire("click");await flush();
   assert.equal(r.captures.length,1);assert.equal(r.captures[0].options.processorOptions.seconds,4);
   assert.equal(r.element("durationSlider").disabled,true);
+  r.draw();const initialStrokes=r.strokes.length;
   r.captures[0].port.onmessage({data:{type:"chunk",samples}});
+  r.draw();assert.ok(r.strokes.length>initialStrokes);
+  assert.match(r.element("waveCaption").textContent,/0\.1 сек/);
+  assert.match(r.element("status").textContent,/Бичиж байна · 0\.1 \/ 4 сек/);
+  r.advance(100);
+  r.captures[0].port.onmessage({data:{type:"chunk",samples}});
+  r.draw();assert.match(r.element("waveCaption").textContent,/0\.2 сек/);
   r.element("recordButton").fire("pointerdown");r.element("recordButton").fire("click");
   assert.ok(r.events.includes("track.stop"));assert.equal(r.events.filter(e=>e==="mic.permission").length,1);
-  assert.match(r.element("status").textContent,/0\.1 сек/);assert.equal(r.element("playButton").disabled,false);
+  assert.match(r.element("status").textContent,/0\.2 сек/);assert.equal(r.element("playButton").disabled,false);
   r.draw();r.element("zoomButton").fire("click");r.draw();assert.match(r.element("waveHint").textContent,/Чирж/);
   r.element("zoomButton").fire("click");r.draw();r.element("playButton").fire("click");await flush();
   r.element("volumeSlider").fire("input",{value:"25"});assert.equal(r.media[0].volume,.25);
@@ -100,6 +111,28 @@ const run=async(read,assert)=>{
   const pending=harness("sound-waveform",{permissionPending:true});
   pending.element("recordButton").fire("click");pending.element("recordButton").fire("click");pending.grant();await flush();
   assert.ok(pending.events.includes("track.stop"));assert.equal(pending.captures.length,0);
+  const inputs=[{kind:"audioinput",deviceId:"default",label:"iPhone Microphone"},{kind:"audioinput",deviceId:"iphone",label:"iPhone Microphone"},{kind:"audioinput",deviceId:"internal",label:"MacBook Pro Microphone"}];
+  const mac=harness("sound-waveform",{platform:"MacIntel",devices:inputs,trackLabel:"MacBook Pro Microphone"});
+  await flush();mac.element("recordButton").fire("click");await flush();
+  assert.equal(mac.constraints[0].audio.deviceId.exact,"internal");
+  mac.element("recordButton").fire("click");
+  mac.element("microphoneSelect").fire("change",{value:"iphone"});
+  mac.element("recordButton").fire("click");await flush();
+  assert.equal(mac.constraints[1].audio.deviceId.exact,"iphone");
+  mac.element("recordButton").fire("click");
+  const phoneDefault=harness("sound-waveform",{platform:"MacIntel",devices:[],trackLabel:"iPhone Microphone"});
+  phoneDefault.element("recordButton").fire("click");await flush();
+  assert.ok(phoneDefault.events.includes("track.stop"));assert.equal(phoneDefault.captures.length,0);
+  assert.match(phoneDefault.element("status").textContent,/Тохиргооноос/);
+  const onlyPhone=harness("sound-waveform",{platform:"MacIntel",devices:inputs.slice(0,2)});
+  await flush();onlyPhone.element("recordButton").fire("click");
+  assert.equal(onlyPhone.constraints.length,0);
+  const stalled=harness("sound-waveform");
+  stalled.element("recordButton").fire("click");await flush();stalled.expire();
+  assert.ok(stalled.events.includes("track.stop"));assert.match(stalled.element("status").textContent,/хариу өгөхгүй/);
+  const late=harness("sound-waveform",{permissionPending:true});
+  late.element("recordButton").fire("click");late.expire();late.grant();await flush();
+  assert.ok(late.events.includes("track.stop"));assert.equal(late.captures.length,0);
   let Processor;class AudioWorkletProcessor{constructor(){this.port={messages:[],postMessage(data){this.messages.push(data);}};}}
   Function("AudioWorkletProcessor","sampleRate","registerProcessor",read("sound-waveform/microphone-worklet.js"))(AudioWorkletProcessor,8000,(_name,P)=>{Processor=P;});
   for(const duration of [1,2,3,4]){
@@ -107,6 +140,9 @@ const run=async(read,assert)=>{
     while(processor.process([[new Float32Array(128).fill(.1)]],[[new Float32Array(128)]])){}
     assert.equal(processor.port.messages.filter(m=>m.type==="chunk").reduce((n,m)=>n+m.samples.length,0),8000*duration);
   }
+  const noInput=new Processor({processorOptions:{seconds:1}});
+  for(let i=0;i<100;i++)assert.equal(noInput.process([[]],[[new Float32Array(128)]]),true);
+  assert.equal(noInput.total,0);assert.equal(noInput.port.messages.length,0);
   const partial=new Processor({processorOptions:{seconds:3}});partial.process([[new Float32Array(128)]],[[new Float32Array(128)]]);
   partial.port.onmessage({data:{type:"stop"}});assert.equal(partial.port.messages.find(m=>m.type==="ended").frames,128);
 };

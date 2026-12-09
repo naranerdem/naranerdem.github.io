@@ -6,7 +6,7 @@
   <title>Дууны долгион · Наран Эрдэм</title>
   <link rel="stylesheet" href="../style.css?v=1">
   <script defer src="model.js?v=1"></script>
-  <script defer src="app.js?v=1"></script>
+  <script defer src="app.js?v=2"></script>
 </head>
 <body>
   <main class="tool recorder">
@@ -30,6 +30,12 @@
     <details id="settings">
       <summary>Тохиргоо</summary>
       <div class="setting-controls">
+      <div class="slider-group" style="grid-column:1/-1">
+        <label for="microphoneSelect">Микрофон</label>
+        <select id="microphoneSelect" style="display:block;width:100%;font:inherit;color:inherit;background:#151c25;border:1px solid #536171;border-radius:5px;min-height:40px;padding:6px 8px">
+          <option value="">Автомат (суурилуулсан микрофоныг давуу сонгоно)</option>
+        </select>
+      </div>
       <div class="slider-group">
         <div class="slider-heading"><label for="durationSlider">Бичлэгийн хугацаа</label><output id="durationReadout" for="durationSlider">3 сек</output></div>
         <input type="range" id="durationSlider" min="1" max="4" step="1" value="3">

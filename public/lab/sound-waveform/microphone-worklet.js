@@ -39,7 +39,10 @@ class SolShortMicProcessor extends AudioWorkletProcessor {
     for (const output of outputs) for (const channel of output) channel.fill(0);
     if (this.finished) return false;
     const channels = inputs[0] || [];
-    const count = channels[0]?.length || outputs[0]?.[0]?.length || 128;
+    // Do not count synthetic output frames as captured input before the
+    // physical microphone has started delivering samples.
+    const count = channels[0]?.length || 0;
+    if (!count) return true;
     for (let frame = 0; frame < count && this.total < this.limit; frame++) {
       let mono = 0;
       for (const channel of channels) mono += Number.isFinite(channel[frame]) ? channel[frame] : 0;
