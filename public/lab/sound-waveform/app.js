@@ -1,0 +1,364 @@
+/* SPDX-FileCopyrightText: 2026 Tsogtgerel Gantumur
+ * SPDX-License-Identifier: MIT */
+/* Short local microphone recording and playback, adapted from Sol. */
+(() => {
+  "use strict";
+  const model=window.WaveformModel, $=id=>document.getElementById(id);
+  const strings={
+    play:"▶ Сонсох", stop:"■ Зогсоох", record:"● Бичих", recordStop:"■ Зогсоох", sec:"сек", ms:"мсек",
+    zoom:"Томруулах", zoomOut:"Жижигрүүлэх", auto:"Автомат",
+    requesting:"Микрофонд хандах зөвшөөрөл хүсэж байна…", recording:"Бичиж байна",
+    recorded:"Бичлэг бэлэн.", short:"Бичлэг хэт богино байна. Дахин оролдоно уу.",
+    hidden:"Хуудас далд орсон тул бичлэг зогслоо.", denied:"Микрофонд хандах зөвшөөрөл олдсонгүй.",
+    micUnavailable:"Энэ хөтөч микрофоны бичлэгийг дэмжихгүй эсвэл HTTPS шаардлагатай.",
+    micFailed:"Бичлэг эхэлсэнгүй. Микрофоноо шалгаад дахин оролдоно уу.",
+    playFailed:"Авиа тоглуулах боломжгүй. Дахин оролдоно уу.",
+    cancelled:"Бичлэг эхлэхээс өмнө цуцаллаа."
+  };
+  const state={duration:3, verticalScale:"auto", volume:65, zoom:false, cursor:0,
+    statusKey:"", statusDetail:"", micPending:false, recording:null};
+  let recorded=null, pendingMicTicket=0, pendingMicSession=null, drawRequested=false;
+  const playback={audio:null,url:null,pending:false,ticket:0,timer:null};
+  const pointer={active:false,moved:false,startX:0,cursor:0,id:null};
+  const t=key=>strings[key], fixed=(value,digits=2)=>Number(value.toFixed(digits)).toString();
+  const seconds=value=>fixed(value)+" сек";
+  function getSource(){
+    if(state.recording){const mic=state.recording;
+      return {samples:mic.buffer.subarray(0,mic.written),sampleRate:mic.sampleRate,duration:mic.seconds,available:mic.written/mic.sampleRate};}
+    return recorded || {samples:new Float32Array(0),sampleRate:48000,duration:state.duration,available:0};
+  }
+  function renderControls(){
+    const busy=state.micPending||Boolean(state.recording);
+    $("recordButton").textContent=busy?t("recordStop"):t("record")+" ("+state.duration+" сек)";
+    $("recordButton").setAttribute("aria-pressed",String(busy));
+    $("playButton").disabled=busy||!recorded;
+    $("playButton").textContent=t(playback.audio||playback.pending?"stop":"play");
+    $("playButton").setAttribute("aria-pressed",String(Boolean(playback.audio||playback.pending)));
+    $("durationSlider").disabled=busy;
+    $("durationSlider").value=String(state.duration);
+    $("durationReadout").textContent=state.duration+" сек";
+    $("volumeReadout").textContent=state.volume+"%";
+    $("zoomButton").disabled=busy||!recorded;
+    $("zoomButton").textContent=t(state.zoom?"zoomOut":"zoom");
+    const status=state.recording?t("recording"):state.micPending?t("requesting"):
+      (state.statusKey?t(state.statusKey)+(state.statusKey==="recorded"&&recorded?" ("+seconds(recorded.duration)+")":"")+
+      (state.statusDetail?" ["+state.statusDetail+"]":""):"");
+    if($("status").textContent!==status)$("status").textContent=status;
+  }
+  const LEFT=52, RIGHT=14;
+  function drawWave(){
+    const canvas=$("waveCanvas"), rect=canvas.getBoundingClientRect();
+    const width=Math.max(100,rect.width),height=Math.max(100,rect.height),dpr=Math.min(2,window.devicePixelRatio||1);
+    const w=Math.round(width*dpr),h=Math.round(height*dpr);
+    if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
+    const ctx=canvas.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);
+    const source=getSource(),left=LEFT,right=width-RIGHT,top=13,bottom=height-28,span=right-left,mid=(top+bottom)/2;
+    let start=0,end=source.duration;
+    if(state.zoom&&source.samples.length){const range=model.localRange(source.samples,source.sampleRate,state.cursor);start=range.start;end=range.end;}
+    const duration=end-start,availableEnd=state.recording?Math.min(end,source.available):source.samples.length?end:0;
+    let envelope=null,bins=0,peak=0;
+    if(source.samples.length>1&&availableEnd>start){
+      bins=Math.min(4096,Math.max(1,Math.floor(span*(availableEnd-start)/duration)));
+      envelope=model.waveformEnvelope(source.samples,source.sampleRate,start,availableEnd,bins);
+      for(let i=0;i<bins;i++)peak=Math.max(peak,Math.abs(envelope.minima[i]),Math.abs(envelope.maxima[i]));
+    }
+    const scale=state.verticalScale==="auto"&&!source.samples.length?1:model.waveformScale(Math.min(1,peak),state.verticalScale);
+    $("verticalScaleReadout").textContent=state.verticalScale==="auto"?"Автомат (×"+fixed(scale,1)+")":"×"+fixed(scale,1);
+    ctx.lineWidth=1;ctx.strokeStyle="#35414c";
+    for(let i=0;i<=4;i++){const y=top+(bottom-top)*i/4;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();}
+    ctx.font="12px system-ui, sans-serif";ctx.fillStyle="#b7c4d1";ctx.textAlign="right";
+    ctx.fillText("+"+fixed(1/scale,3),left-6,top+4);ctx.fillText("0",left-6,mid+4);ctx.fillText("−"+fixed(1/scale,3),left-6,bottom+4);
+    const y=v=>mid-scale*v*(bottom-top)/2;
+    if(envelope){
+      ctx.save();ctx.beginPath();ctx.rect(left,top,span,bottom-top);ctx.clip();ctx.beginPath();ctx.strokeStyle="#f1ce70";ctx.lineWidth=1.5;
+      if(state.zoom){
+        const range=model.localRange(source.samples,source.sampleRate,state.cursor);
+        for(let i=range.first;i<range.last;i++){const x=left+(i/source.sampleRate-start)/duration*span;
+          if(i===range.first)ctx.moveTo(x,y(source.samples[i]));else ctx.lineTo(x,y(source.samples[i]));}
+      }else{
+        const filled=span*(availableEnd-start)/duration;
+        for(let i=0;i<bins;i++){const x=left+filled*(i+.5)/bins,hi=y(envelope.maxima[i]),lo=y(envelope.minima[i]);ctx.moveTo(x,hi);ctx.lineTo(x,lo===hi?lo+.5:lo);}
+      }
+      ctx.stroke();ctx.restore();
+    }
+    const playTime=playback.audio?state.cursor:state.recording?source.available:null;
+    if(playTime!==null&&playTime>=start&&playTime<=end){
+      const x=left+span*(playTime-start)/duration;
+      ctx.strokeStyle=state.recording?"#d3a34f":"#8fd9e8";ctx.lineWidth=2;
+      ctx.beginPath();ctx.moveTo(x,top);ctx.lineTo(x,bottom);ctx.stroke();
+    }
+    ctx.fillStyle="#b7c4d1";ctx.font="12px system-ui, sans-serif";
+    const ticks=width<420?2:4;
+    for(let i=0;i<=ticks;i++){ctx.textAlign=i===0?"left":i===ticks?"right":"center";
+      const time=start+duration*i/ticks;
+      ctx.fillText(state.zoom?fixed(time*1000,1)+" мсек":fixed(time,2)+" сек",left+span*i/ticks,height-7);}
+    if(!source.samples.length&&!state.recording){ctx.textAlign="center";ctx.fillText("Бичих товчийг дарна уу",left+span/2,mid-20);}
+    $("waveCaption").textContent=(state.zoom?seconds(start)+"–"+seconds(end):"0–"+seconds(source.duration))+
+      (playTime!==null?" · "+seconds(playTime):"");
+    $("waveHint").textContent=state.recording?"Бичиж байна":!recorded?"":state.zoom?"Чирж шилжүүлнэ":"Товшиж томруулна";
+  }
+  function requestDraw(){if(drawRequested)return;drawRequested=true;requestAnimationFrame(()=>{drawRequested=false;drawWave();});}
+  function followPlayback(audio) {
+    if (playback.audio !== audio) return;
+    if (Number.isFinite(audio.currentTime)) {
+      state.cursor = model.clamp(audio.currentTime, 0, getSource().duration);
+      requestDraw();
+    }
+  }
+  function stopPlayback() {
+    playback.ticket++;
+    const audio = playback.audio, url = playback.url;
+    if (audio) followPlayback(audio);
+    clearInterval(playback.timer); playback.timer = null;
+    playback.audio = null; playback.url = null; playback.pending = false;
+    if (audio) {
+      audio.onended = null; audio.onerror = null;
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+    }
+    if (url) URL.revokeObjectURL(url);
+    renderControls();
+    requestDraw();
+  }
+  function playbackFailed(ticket, error) {
+    if (ticket !== playback.ticket) return; // Stopped/replaced while play() was pending.
+    stopPlayback();
+    state.statusKey = "playFailed";
+    state.statusDetail = error?.name || (error?.code ? "MediaError " + error.code : "unknown");
+    renderControls();
+  }
+  function playSelected() {
+    if (playback.audio || playback.pending) { stopPlayback(); return; }
+    if (state.recording || state.micPending || !recorded) return;
+    const ticket = ++playback.ticket;
+    playback.pending = true; state.statusKey = ""; state.statusDetail = ""; renderControls();
+    try {
+      const source = getSource();
+      const wav = model.encodeWav16(source.samples, source.sampleRate);
+      const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+      playback.url = url;
+      const audio = document.createElement("audio");
+      audio.preload = "auto";
+      audio.src = url;
+      audio.volume = state.volume / 100;
+      audio.onended = () => { if (playback.audio === audio) stopPlayback(); };
+      audio.onerror = () => playbackFailed(ticket, audio.error);
+      playback.audio = audio;
+      state.cursor = 0;
+      // Call play() directly inside the click gesture (before any await):
+      // Safari is stricter about activation after an asynchronous resume().
+      const started = audio.play();
+      playback.timer = setInterval(() => followPlayback(audio), 50);
+      requestDraw();
+      if (started && typeof started.then === "function") {
+        started.then(() => {
+          if (ticket === playback.ticket) { playback.pending = false; renderControls(); }
+        }).catch(error => playbackFailed(ticket, error));
+      } else playback.pending = false;
+      renderControls();
+    } catch (error) {
+      playbackFailed(ticket, error);
+    }
+  }
+
+  function releaseMedia(owner) {
+    const stream = owner.stream, context = owner.context;
+    owner.stream = null; owner.context = null;
+    if (stream) for (const track of stream.getTracks()) track.stop();
+    if (context) context.close().catch(() => {});
+  }
+  function releasePendingMic() {
+    const attempt = pendingMicSession;
+    pendingMicSession = null;
+    if (attempt) releaseMedia(attempt);
+  }
+  function disposeMic(mic) {
+    clearInterval(mic.timer);
+    clearTimeout(mic.deadline);
+    if (mic.worklet) { mic.worklet.port.onmessage = null; try { mic.worklet.disconnect(); } catch (_) {} }
+    if (mic.source) try { mic.source.disconnect(); } catch (_) {}
+    if (mic.sink) try { mic.sink.disconnect(); } catch (_) {}
+    releaseMedia(mic);
+  }
+
+  function finishMic(mic, reason = "manual") {
+    if (state.recording !== mic) return;
+    state.recording = null;
+    disposeMic(mic); // Stop permission use immediately, before doing any analysis.
+    if (mic.written >= Math.round(mic.sampleRate * 0.06)) {
+      recorded = { id: "recorded", samples: mic.buffer.slice(0, mic.written), sampleRate: mic.sampleRate,
+        duration: mic.written / mic.sampleRate };
+      state.cursor = recorded.duration / 2;
+      state.statusKey = reason === "hidden" ? "hidden" : "recorded";
+    } else state.statusKey = reason === "hidden" ? "hidden" : "short";
+    renderControls(); requestDraw();
+  }
+
+  function stopRecording() {
+    const mic = state.recording;
+    if (!mic) return;
+    // Tell the worklet to finish too, even though the UI and media tracks do
+    // not wait for its reply. This is useful on browsers with delayed graph teardown.
+    try { mic.worklet?.port.postMessage({ type: "stop" }); } catch (_) {}
+    // Keep the PCM already delivered (at most one worklet chunk is in flight),
+    // and release the device immediately rather than waiting for a port reply.
+    finishMic(mic, "manual");
+  }
+
+  async function recordMic() {
+    if (state.recording) { stopRecording(); return; }
+    if (state.micPending) {
+      pendingMicTicket++; // Any subsequently granted stream is stopped in finally.
+      state.micPending = false;
+      releasePendingMic(); // Also release a granted stream if worklet setup is still pending.
+      state.statusKey = "cancelled";
+      state.statusDetail = "";
+      renderControls();
+      return;
+    }
+    stopPlayback();
+    state.statusKey = ""; state.statusDetail = "";
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!navigator.mediaDevices?.getUserMedia || !AudioContextClass || !window.AudioWorkletNode) {
+      state.statusKey = "micUnavailable"; renderControls(); return;
+    }
+    state.micPending = true;
+    const ticket = ++pendingMicTicket;
+    renderControls();
+    const attempt = { context: null, stream: null };
+    pendingMicSession = attempt;
+    try {
+      // Both calls originate in the user gesture (important on mobile browsers).
+      attempt.context = new AudioContextClass();
+      const resume = Promise.resolve(attempt.context.resume()).then(() => null, error => error);
+      const permission = navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, video: false
+      });
+      attempt.stream = await permission;
+      if (ticket !== pendingMicTicket) return;
+      const resumeError = await resume;
+      if (resumeError) throw resumeError;
+      if (ticket !== pendingMicTicket) return;
+      if (!attempt.context.audioWorklet) throw new Error("unsupported");
+      await attempt.context.audioWorklet.addModule("microphone-worklet.js?v=1");
+      if (ticket !== pendingMicTicket) return;
+      if (!Number.isFinite(attempt.context.sampleRate) || attempt.context.sampleRate < 8000 || attempt.context.sampleRate > 192000) throw new Error("unsupported");
+      const mic = {
+        context: attempt.context, stream: attempt.stream, seconds: state.duration,
+        sampleRate: attempt.context.sampleRate,
+        buffer: new Float32Array(Math.round(attempt.context.sampleRate * state.duration)),
+        written: 0, source: null, worklet: null, sink: null, timer: null,
+      };
+      mic.worklet = new AudioWorkletNode(mic.context, "sol-short-mic", {
+        numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
+        processorOptions: { seconds: state.duration }
+      });
+      mic.source = mic.context.createMediaStreamSource(mic.stream);
+      mic.sink = mic.context.createGain(); mic.sink.gain.value = 0;
+      mic.source.connect(mic.worklet); mic.worklet.connect(mic.sink);
+      mic.sink.connect(mic.context.destination);
+      mic.worklet.port.onmessage = event => {
+        if (state.recording !== mic) return;
+        const data = event.data;
+        if (data?.type === "chunk" && data.samples instanceof Float32Array) {
+          const remaining = mic.buffer.length - mic.written;
+          const length = Math.min(remaining, data.samples.length);
+          mic.buffer.set(data.samples.subarray(0, length), mic.written);
+          mic.written += length;
+        } else if (data?.type === "ended") finishMic(mic, data.reason);
+      };
+      mic.stream.getAudioTracks().forEach(track => track.addEventListener("ended", () => {
+        if (state.recording === mic) finishMic(mic);
+      }));
+      state.recording = mic;
+      state.micPending = false;
+      pendingMicSession = null;
+      attempt.context = null; attempt.stream = null; // Ownership transferred to active mic.
+      state.zoom = false;
+      mic.timer = setInterval(() => { renderControls(); requestDraw(); }, 100);
+      mic.deadline = setTimeout(() => finishMic(mic, "limit"), (mic.seconds + 1) * 1000);
+      renderControls(); requestDraw();
+    } catch (error) {
+      if (ticket === pendingMicTicket) {
+        state.micPending = false;
+        state.statusKey = error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError" ?
+          "denied" : error?.message === "unsupported" ? "micUnavailable" : "micFailed";
+        renderControls();
+      }
+    } finally {
+      if (pendingMicSession === attempt) pendingMicSession = null;
+      releaseMedia(attempt);
+    }
+  }
+
+
+  function toggleZoom(){if(!recorded||state.recording||state.micPending)return;state.zoom=!state.zoom;renderControls();requestDraw();}
+  function timeFromPointer(event){
+    const rect=$("waveCanvas").getBoundingClientRect();
+    return model.clamp((event.clientX-rect.left-LEFT)/Math.max(1,rect.width-LEFT-RIGHT),0,1)*recorded.duration;
+  }
+  $("waveCanvas").addEventListener("pointerdown",event=>{
+    if(!recorded||state.recording||state.micPending||playback.audio)return;
+    pointer.active=true;pointer.moved=false;pointer.id=event.pointerId;pointer.startX=event.clientX;pointer.cursor=state.cursor;
+    $("waveCanvas").setPointerCapture(event.pointerId);
+  });
+  $("waveCanvas").addEventListener("pointermove",event=>{
+    if(!pointer.active||event.pointerId!==pointer.id)return;
+    const delta=event.clientX-pointer.startX;
+    if(Math.abs(delta)>5)pointer.moved=true;
+    if(state.zoom){const width=Math.max(1,$("waveCanvas").getBoundingClientRect().width-LEFT-RIGHT);
+      state.cursor=model.clamp(pointer.cursor-delta/width*model.LOCAL_SECONDS,0,recorded.duration);requestDraw();}
+  });
+  function releasePointer(event){
+    if(!pointer.active||event.pointerId!==pointer.id)return;pointer.active=false;
+    if(event.type==="pointerup"&&!pointer.moved){if(!state.zoom)state.cursor=timeFromPointer(event);toggleZoom();}
+  }
+  $("waveCanvas").addEventListener("pointerup",releasePointer);
+  $("waveCanvas").addEventListener("pointercancel",releasePointer);
+  $("waveCanvas").addEventListener("keydown",event=>{
+    if(!recorded||state.recording||state.micPending)return;
+    if(event.key==="Enter"||event.key===" "){event.preventDefault();toggleZoom();return;}
+    if(state.zoom&&!playback.audio&&["ArrowLeft","ArrowRight","Home","End"].includes(event.key)){
+      event.preventDefault();
+      state.cursor=event.key==="Home"?0:event.key==="End"?recorded.duration:model.clamp(state.cursor+(event.key==="ArrowRight"?.01:-.01),0,recorded.duration);
+      requestDraw();
+    }
+  });
+  $("zoomButton").addEventListener("click",toggleZoom);
+  $("playButton").addEventListener("click",playSelected);
+  let stoppedPointer=false;
+  $("recordButton").addEventListener("pointerdown",event=>{
+    stoppedPointer=false;
+    if(event.isPrimary===false||event.button!==0)return;
+    if(state.recording||state.micPending){stoppedPointer=true;recordMic();}
+  });
+  $("recordButton").addEventListener("click",event=>{
+    if(stoppedPointer&&event.detail!==0){stoppedPointer=false;return;}
+    stoppedPointer=false;recordMic();
+  });
+  $("durationSlider").addEventListener("input",event=>{
+    const v=Number(event.target.value);
+    if(!state.recording&&!state.micPending&&Number.isInteger(v)&&v>=1&&v<=4)state.duration=v;
+    renderControls();requestDraw();
+  });
+  $("volumeSlider").addEventListener("input",event=>{
+    const v=Number(event.target.value);if(Number.isInteger(v)&&v>=0&&v<=100)state.volume=v;
+    if(playback.audio)playback.audio.volume=state.volume/100;
+    $("volumeReadout").textContent=state.volume+"%";
+  });
+  $("verticalScaleSlider").addEventListener("input",event=>{
+    const v=Number(event.target.value);if(Number.isInteger(v)&&v>=0&&v<=50)state.verticalScale=v===0?"auto":String(v);
+    requestDraw();
+  });
+  function hide(){
+    if(state.micPending){pendingMicTicket++;state.micPending=false;releasePendingMic();state.statusKey="hidden";}
+    if(state.recording)finishMic(state.recording,"hidden");
+    stopPlayback();renderControls();requestDraw();
+  }
+  document.addEventListener("visibilitychange",()=>{if(document.hidden)hide();});
+  window.addEventListener("pagehide",()=>{hide();recorded=null;state.zoom=false;state.cursor=0;state.statusKey="";renderControls();});
+  window.addEventListener("resize",requestDraw);
+  if(window.ResizeObserver)new window.ResizeObserver(requestDraw).observe($("waveCanvas"));
+  renderControls();requestDraw();
+})();
