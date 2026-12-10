@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Дууны долгион · Наран Эрдэм</title>
-  <link rel="stylesheet" href="../style.css?v=1">
-  <script defer src="model.js?v=1"></script>
-  <script defer src="app.js?v=2"></script>
+  <title>Дууны хэлбэр · Наран Эрдэм</title>
+  <link rel="stylesheet" href="../style.css?v=2">
+  <script defer src="model.js?v=3"></script>
+  <script defer src="app.js?v=3"></script>
 </head>
 <body>
   <main class="tool recorder">
-    <header class="topline"><a class="back" href="../">‹ Лаборатори</a><h1>Дууны долгион</h1></header>
+    <header class="topline"><h1>Дууны хэлбэр</h1></header>
     <section class="controls recorder-controls" aria-label="Дуу бичих, сонсох">
       <div class="actions">
         <button id="recordButton" class="primary" type="button" aria-pressed="false">● Бичих (3 сек)</button>
@@ -23,8 +23,8 @@
     </section>
     <p id="status" class="status" role="status"></p>
     <section class="chart" aria-labelledby="waveTitle">
-      <div class="chart-heading"><h2 id="waveTitle">Долгион</h2><button type="button" id="zoomButton" disabled>Томруулах</button></div>
-      <canvas id="waveCanvas" tabindex="0" role="img" aria-label="Бичсэн дууны далайц ба хугацаа"></canvas>
+      <div class="chart-heading"><h2 id="waveTitle">Долгион</h2><div class="zoom-actions"><button type="button" id="zoomBackButton" hidden disabled>Буцаах</button><button type="button" id="zoomButton" disabled>Бүтнээр харах</button></div></div>
+      <canvas id="waveCanvas" tabindex="0" role="img" aria-label="Бичсэн дууны далайц ба хугацаа. Чирж сонгох, хоёр хуруугаар томруулах, Escape дарж бүтнээр харах."></canvas>
       <div class="chart-foot"><span id="waveCaption"></span><span id="waveHint">Бичих товчийг дарна уу</span></div>
     </section>
     <details id="settings">

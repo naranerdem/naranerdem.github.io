@@ -30,7 +30,10 @@ input[type="range"] { display: block; width: 100%; margin: 0; min-height: 30px; 
 .chart-heading span, .chart-foot { color: #b7c4d1; font-variant-numeric: tabular-nums; font-size: 13px; }
 .chart-heading button { font-size: 14px; min-height: 40px; padding: 5px 12px; }
 canvas { display: block; flex: 1 1 0; width: 100%; height: 0; min-height: 150px; background: #090d12; }
-.recorder canvas { touch-action: none; cursor: pointer; }
+.recorder canvas { touch-action: none; cursor: crosshair; user-select: none; -webkit-user-select: none; }
+.zoom-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.zoom-actions button[hidden] { display: none; }
+.chart-foot { flex-wrap: wrap; }
 .status { margin: 0; flex: none; color: #ebc983; font-size: 13px; }
 .status:empty { display: none; }
 details, .privacy { flex: none; color: #bdc8d3; font-size: 13px; }
