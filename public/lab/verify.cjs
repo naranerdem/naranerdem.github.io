@@ -13,7 +13,17 @@ const run=async(read,assert)=>{
   const env=wave.waveformEnvelope(samples,48000,0,.1,100);
   assert.ok(Math.max(...env.maxima)>.249);
   assert.equal(wave.waveformScale(.02),45);
-  assert.equal(wave.localRange(samples,48000,.1).seconds,.05);
+  const full={first:0,last:4800};
+  const middle=wave.selectionView(4800,full,.25,.75);
+  assert.equal(middle.first,1200);assert.equal(middle.last,3600);
+  assert.equal(wave.selectionView(4800,full,.75,.25).first,1200);
+  assert.equal(wave.zoomView(4800,full,.5,2).first,1200);
+  assert.equal(wave.zoomView(4800,middle,.5,.5).last,4800);
+  const anchored=wave.zoomView(4800,full,.25,2,.5);
+  assert.equal(anchored.first,0);assert.equal(anchored.last,2400);
+  assert.equal(wave.zoomView(4800,full,.5,1e9).last-wave.zoomView(4800,full,.5,1e9).first,16);
+  assert.equal(wave.panView(4800,middle,10000).last,4800);
+  assert.equal(wave.panView(4800,middle,-10000).first,0);
   const wav=new DataView(wave.encodeWav16(samples,48000));assert.equal(wav.getUint32(40,true),9600);
   for(const p of ["sound-pitch/app.js","sound-waveform/app.js","sound-waveform/microphone-worklet.js"])Function(read(p));
   for(const page of ["index.html","sound-pitch/index.html","sound-waveform/index.html"]){
@@ -38,8 +48,9 @@ const run=async(read,assert)=>{
     const elements=new Map(),frames=[],timers=new Map(),events=[],media=[],captures=[];
     let next=0,grant,clock=0;
     const timeouts=new Map(),constraints=[],strokes=[];
-    const ctx2d=Object.fromEntries(["setTransform","clearRect","beginPath","moveTo","lineTo","stroke","fillText","save","rect","clip","restore"].map(k=>[k,()=>{}]));
+    const ctx2d=Object.fromEntries(["setTransform","clearRect","beginPath","moveTo","lineTo","stroke","fillText","fillRect","save","rect","clip","restore"].map(k=>[k,()=>{}]));
     ctx2d.stroke=()=>strokes.push("stroke");
+    const selections=[];ctx2d.fillRect=(...args)=>selections.push(args);
     const element=id=>{
       if(!elements.has(id)){
         const listeners=new Map();
@@ -47,7 +58,7 @@ const run=async(read,assert)=>{
           addEventListener(k,f){listeners.set(k,f);},
           fire(k,params={}){assert.ok(listeners.has(k),id+" "+k);if(params.value!==undefined)this.value=params.value;return listeners.get(k)({target:this,type:k,detail:1,button:0,isPrimary:true,...params});},
           children:[],replaceChildren(){this.children=[];},appendChild(node){this.children.push(node);},
-          setAttribute(){},setPointerCapture(){},getContext(){return ctx2d;},getBoundingClientRect(){return {width:600,height:420,left:0};}
+          setAttribute(){},setPointerCapture(){},getContext(){return ctx2d;},getBoundingClientRect(){return {width:600,height:420,left:0,top:0};}
         });
       }return elements.get(id);
     };
@@ -75,7 +86,7 @@ const run=async(read,assert)=>{
     const URL={createObjectURL(){return "blob:test";},revokeObjectURL(){events.push("url.revoke");}};
     Function("window","document","navigator","AudioWorkletNode","URL","Blob","requestAnimationFrame","setInterval","clearInterval","setTimeout","clearTimeout","performance",read(kind+"/app.js"))(window,document,navigator,AudioWorkletNode,URL,globalThis.Blob||function(){},raf,timer,clear,timeout,clearTimeoutTest,{now:()=>clock});
     const draw=()=>{for(const f of frames.splice(0))f();};
-    return {element,draw,events,captures,media,constraints,strokes,grant:()=>grant(stream),advance(ms){clock+=ms;},expire(){for(const f of [...timeouts.values()])f();draw();},tick(seconds){for(const a of media)a.currentTime=seconds;for(const f of [...timers.values()])f();draw();}};
+    return {element,draw,events,captures,media,constraints,strokes,selections,grant:()=>grant(stream),advance(ms){clock+=ms;},expire(){for(const f of [...timeouts.values()])f();draw();},tick(seconds){for(const a of media)a.currentTime=seconds;for(const f of [...timers.values()])f();draw();}};
   }
   const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
   const p=harness("sound-pitch");p.draw();
@@ -102,12 +113,47 @@ const run=async(read,assert)=>{
   r.element("recordButton").fire("pointerdown");r.element("recordButton").fire("click");
   assert.ok(r.events.includes("track.stop"));assert.equal(r.events.filter(e=>e==="mic.permission").length,1);
   assert.match(r.element("status").textContent,/0\.2 сек/);assert.equal(r.element("playButton").disabled,false);
-  r.draw();r.element("zoomButton").fire("click");r.draw();assert.match(r.element("waveHint").textContent,/Чирж/);
-  r.element("zoomButton").fire("click");r.draw();r.element("playButton").fire("click");await flush();
+  r.draw();
+  const canvas=r.element("waveCanvas"), at=f=>52+534*f;
+  const point=(id,f,type="mouse",y=200)=>({pointerId:id,pointerType:type,clientX:at(f),clientY:y,button:0});
+  const caption=()=>r.element("waveCaption").textContent;
+  assert.equal(r.element("zoomButton").disabled,true);
+  canvas.fire("pointerdown",point(1,.25));canvas.fire("pointermove",point(1,.75));r.draw();
+  assert.ok(r.selections.at(-1)[2]>260,"selection rectangle visible during drag");
+  assert.equal(caption(),"0–0.2 сек");
+  canvas.fire("pointerup",point(1,.75));r.draw();
+  assert.equal(caption(),"0.05–0.15 сек");
+  assert.equal(r.element("zoomButton").disabled,false);
+  // A second drag works in the current interval, in either direction.
+  canvas.fire("pointerdown",point(2,.75));canvas.fire("pointermove",point(2,.25));canvas.fire("pointerup",point(2,.25));r.draw();
+  assert.equal(caption(),"0.075–0.125 сек");assert.equal(r.element("zoomBackButton").hidden,false);
+  r.element("zoomBackButton").fire("click");r.draw();assert.equal(caption(),"0.05–0.15 сек");
+  r.element("zoomButton").fire("click");r.draw();assert.equal(caption(),"0–0.2 сек");
+  // Click without a drag and cancelled selection must not zoom.
+  canvas.fire("pointerdown",point(3,.5));canvas.fire("pointerup",point(3,.5));r.draw();assert.equal(caption(),"0–0.2 сек");
+  canvas.fire("pointerdown",point(4,.2));canvas.fire("pointermove",point(4,.8));canvas.fire("pointercancel",point(4,.8));r.draw();assert.equal(caption(),"0–0.2 сек");
+  // Spread two touches around their midpoint. Keep the midpoint fixed.
+  canvas.fire("pointerdown",point(5,.375,"touch"));canvas.fire("pointerdown",point(6,.625,"touch"));
+  canvas.fire("pointermove",point(5,.25,"touch"));canvas.fire("pointermove",point(6,.75,"touch"));r.draw();
+  assert.equal(caption(),"0.05–0.15 сек");
+  canvas.fire("pointerup",point(5,.25,"touch"));canvas.fire("pointerup",point(6,.75,"touch"));r.draw();
+  // A one-finger drag pans only the visible time interval.
+  canvas.fire("pointerdown",point(7,.5,"touch"));canvas.fire("pointermove",point(7,.25,"touch"));canvas.fire("pointerup",point(7,.25,"touch"));r.draw();
+  assert.equal(caption(),"0.075–0.175 сек");
+  // Pinch inward to widen the view. Cancel returns to the previous view.
+  canvas.fire("pointerdown",point(8,.25,"touch"));canvas.fire("pointerdown",point(9,.75,"touch"));
+  canvas.fire("pointermove",point(8,.375,"touch"));canvas.fire("pointermove",point(9,.625,"touch"));r.draw();assert.equal(caption(),"0–0.2 сек");
+  canvas.fire("pointercancel",point(8,.375,"touch"));r.draw();assert.equal(caption(),"0.075–0.175 сек");
+  canvas.fire("keydown",{key:"Escape",preventDefault(){}});r.draw();assert.equal(caption(),"0–0.2 сек");
+  // Keyboard magnification and playback preserve the chosen time range.
+  canvas.fire("keydown",{key:"+",preventDefault(){}});r.draw();assert.equal(caption(),"0.05–0.15 сек");
+  r.element("playButton").fire("click");await flush();
   r.element("volumeSlider").fire("input",{value:"25"});assert.equal(r.media[0].volume,.25);
   r.media[0].currentTime=.07;r.tick(.07);
-  assert.match(r.element("waveCaption").textContent,/0\.07 сек/);
+  assert.match(r.element("waveCaption").textContent,/0\.05–0\.15 сек · 0\.07 сек/);
   r.element("playButton").fire("click");assert.ok(r.events.includes("url.revoke"));
+  r.draw();assert.equal(caption(),"0.05–0.15 сек");
+  r.element("zoomButton").fire("click");r.draw();assert.equal(caption(),"0–0.2 сек");
   const pending=harness("sound-waveform",{permissionPending:true});
   pending.element("recordButton").fire("click");pending.element("recordButton").fire("click");pending.grant();await flush();
   assert.ok(pending.events.includes("track.stop"));assert.equal(pending.captures.length,0);

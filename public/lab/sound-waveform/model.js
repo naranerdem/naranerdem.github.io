@@ -3,7 +3,6 @@
 /* PCM display and WAV encoding adapted from Sol's waveform and spectrum tool. */
 (function(root) {
   "use strict";
-  const LOCAL_SECONDS=0.05;
   function clamp(value, min, max) { return Math.min(max, Math.max(min, value)); }
 
   function validate(samples, sampleRate) {
@@ -15,19 +14,32 @@
   }
 
 
-  function localRange(samples, sampleRate, centerSeconds, seconds = LOCAL_SECONDS) {
-    validate(samples, sampleRate);
-    if (!Number.isFinite(centerSeconds) || !Number.isFinite(seconds) || seconds <= 0) {
-      throw new RangeError("Invalid local-spectrum cursor or duration");
-    }
-    const length = Math.min(samples.length, Math.max(4, Math.round(seconds * sampleRate)));
-    const start = clamp(Math.round(centerSeconds * sampleRate) - Math.floor(length / 2),
-      0, samples.length - length);
-    return { first: start, last: start + length,
-      start: start / sampleRate, end: (start + length) / sampleRate,
-      center: (start + length / 2) / sampleRate, seconds: length / sampleRate };
+  // Views are half-open intervals of original PCM frame indices. This
+  // keeps nested selections and zoom limits exact at every sample rate.
+  function boundedView(total, first, length) {
+    if (!Number.isInteger(total) || total<1 || !Number.isFinite(first) ||
+        !Number.isFinite(length) || length<=0) throw new RangeError("Invalid waveform interval");
+    const n=clamp(Math.round(length),Math.min(16,total),total);
+    const start=clamp(Math.round(first),0,total-n);
+    return {first:start,last:start+n};
   }
-
+  function selectionView(total, view, a, b) {
+    const span=view.last-view.first;
+    const lo=view.first+span*clamp(Math.min(a,b),0,1);
+    const hi=view.first+span*clamp(Math.max(a,b),0,1);
+    const n=clamp(Math.ceil(hi)-Math.floor(lo),Math.min(16,total),total);
+    return boundedView(total,(lo+hi-n)/2,n);
+  }
+  function zoomView(total, view, anchor, factor, target=anchor) {
+    if(!Number.isFinite(factor)||factor<=0)throw new RangeError("Invalid zoom factor");
+    const oldLength=view.last-view.first;
+    const length=clamp(Math.round(oldLength/factor),Math.min(16,total),total);
+    const point=view.first+clamp(anchor,0,1)*oldLength;
+    return boundedView(total,point-clamp(target,0,1)*length,length);
+  }
+  function panView(total,view,delta) {
+    return boundedView(total,view.first+delta,view.last-view.first);
+  }
 
   function waveformEnvelope(samples, sampleRate, startSeconds, endSeconds, width) {
     validate(samples, sampleRate);
@@ -38,6 +50,12 @@
     }
     const first = Math.floor(startSeconds * sampleRate);
     const last = Math.min(samples.length, Math.ceil(endSeconds * sampleRate));
+    return envelopeFrames(samples, first, last, width);
+  }
+
+  function envelopeFrames(samples, first, last, width) {
+    if(!Number.isInteger(first)||!Number.isInteger(last)||first<0||last>samples.length||first>=last||
+        !Number.isInteger(width)||width<1||width>4096)throw new RangeError("Invalid waveform frame interval");
     const minima = new Float32Array(width), maxima = new Float32Array(width);
     for (let x = 0; x < width; x++) {
       const from = first + Math.floor((last - first) * x / width);
@@ -87,7 +105,7 @@
   }
 
 
-  const api=Object.freeze({LOCAL_SECONDS,clamp,localRange,waveformEnvelope,waveformScale,encodeWav16});
+  const api=Object.freeze({clamp,boundedView,selectionView,zoomView,panView,envelopeFrames,waveformEnvelope,waveformScale,encodeWav16});
   if(typeof module==="object"&&module.exports)module.exports=api;
   root.WaveformModel=api;
 })(globalThis);

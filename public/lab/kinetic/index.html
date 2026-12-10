@@ -10,8 +10,7 @@
 </head>
 
 <body>
-  <nav aria-label="Лабораторийн холбоос" style="box-sizing:border-box;height:32px;padding:6px 10px;font:14px/20px sans-serif"><a href="../" style="color:#9bd9e9;text-decoration:none">‹ Лаборатори</a></nav>
-
+  
 
   <div id="CCONT" width="300" height="300" class="canvascontainer">
     <canvas id="canvas" width="300" height="200" class="canvas" onclick="startstop()">
@@ -47,7 +46,7 @@
     const ppi = Math.PI * 2;
     var canvas = document.getElementById('canvas');
     var ctx = canvas.getContext('2d');
-    var vpadding = 132;
+    var vpadding = 100;
     var wav_style = 'rgba(200, 200, 0,'; //Waves
     var emi_style = 'rgba(240, 240, 0, .7)'; //Emitter
     var emi_rad = 3;

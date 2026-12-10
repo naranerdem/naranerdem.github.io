@@ -21,4 +21,4 @@ Keep the license with the tool when copying its standalone folder.
 
 ## Naran Erdem classroom copy
 
-Copied from [Sol at `b7bccf9`](https://github.com/gantemur/sol/tree/b7bccf9417544f1cc0b42dbec221625e0e62b96e/doppler). The physics scripts and stylesheet are unchanged. The HTML pages omit visit analytics, add a small laboratory navigation link, and reserve its height in the original canvas layout. Running demonstrations stop when the page is hidden or left. All runtime assets are local to this folder.
+Copied from [Sol at `b7bccf9`](https://github.com/gantemur/sol/tree/b7bccf9417544f1cc0b42dbec221625e0e62b96e/doppler). The physics scripts and stylesheet are unchanged. The HTML pages omit visit analytics and retain the original canvas layout. Use browser Back to return to the laboratory. Running demonstrations stop when the page is hidden or left. All runtime assets are local to this folder.

@@ -6,7 +6,7 @@
   const model=window.WaveformModel, $=id=>document.getElementById(id);
   const strings={
     play:"▶ Сонсох", stop:"■ Зогсоох", record:"● Бичих", recordStop:"■ Зогсоох", sec:"сек", ms:"мсек",
-    zoom:"Томруулах", zoomOut:"Жижигрүүлэх", auto:"Автомат",
+    auto:"Автомат",
     requesting:"Микрофонд хандах зөвшөөрөл хүсэж байна…", recording:"Бичиж байна",
     recorded:"Бичлэг бэлэн.", short:"Бичлэг хэт богино байна. Дахин оролдоно уу.",
     hidden:"Хуудас далд орсон тул бичлэг зогслоо.", denied:"Микрофонд хандах зөвшөөрөл олдсонгүй.",
@@ -20,11 +20,34 @@
     selectMic:"Тохиргооноос ашиглах микрофоноо сонгоно уу.",
     autoMic:"Автомат (суурилуулсан микрофоныг давуу сонгоно)", unknownMic:"Микрофон"
   };
-  const state={duration:3, verticalScale:"auto", volume:65, zoom:false, cursor:0,
+  const state={duration:3, verticalScale:"auto", volume:65, view:null, cursor:0,
     statusKey:"", statusDetail:"", micPending:false, recording:null};
   let recorded=null, pendingMicTicket=0, pendingMicSession=null, drawRequested=false;
   const playback={audio:null,url:null,pending:false,ticket:0,timer:null};
-  const pointer={active:false,moved:false,startX:0,cursor:0,id:null};
+  const viewHistory=[];
+  const pointers=new Map();
+  let gesture=null, selection=null;
+  const equalView=(a,b)=>a.first===b.first&&a.last===b.last;
+  const fullView=()=>({first:0,last:recorded.samples.length});
+  const currentView=()=>state.view||fullView();
+  const canZoom=()=>Boolean(recorded&&!state.recording&&!state.micPending);
+  function setView(view){
+    state.view=equalView(view,fullView())?null:view;
+  }
+  function clearGesture(){
+    const canvas=$("waveCanvas"),ids=[...pointers.keys()];
+    gesture=null;selection=null;pointers.clear();
+    for(const id of ids){try{if(canvas.hasPointerCapture?.(id))canvas.releasePointerCapture(id);}catch(_){}}
+  }
+  function clearView(){
+    clearGesture();state.view=null;viewHistory.length=0;
+  }
+  function rememberView(before){
+    if(!recorded||equalView(before,currentView()))return;
+    if(!state.view){viewHistory.length=0;return;}
+    viewHistory.push(before);
+    if(viewHistory.length>32)viewHistory.splice(1,1);
+  }
   const t=key=>strings[key], fixed=(value,digits=2)=>Number(value.toFixed(digits)).toString();
   const seconds=value=>fixed(value)+" сек";
   function getSource(){
@@ -44,8 +67,9 @@
     $("durationSlider").value=String(state.duration);
     $("durationReadout").textContent=state.duration+" сек";
     $("volumeReadout").textContent=state.volume+"%";
-    $("zoomButton").disabled=busy||!recorded;
-    $("zoomButton").textContent=t(state.zoom?"zoomOut":"zoom");
+    $("zoomButton").disabled=busy||!recorded||!state.view;
+    $("zoomBackButton").disabled=busy||!state.view||viewHistory.length===0;
+    $("zoomBackButton").hidden=!state.view||viewHistory.length<2;
     const status=state.recording?(state.recording.written?
       t("recording")+" · "+fixed(state.recording.written/state.recording.sampleRate,1)+" / "+seconds(state.recording.seconds):
       t("waiting")):state.micPending?t(state.statusKey||"requesting"):
@@ -102,21 +126,32 @@
   navigator.mediaDevices?.addEventListener?.("devicechange",refreshInputs);
   refreshInputs();
   const LEFT=52, RIGHT=14;
+  function plotGeometry(canvas){
+    const rect=canvas.getBoundingClientRect();
+    const width=Math.max(100,rect.width),height=Math.max(100,rect.height);
+    return {rect,width,height,left:LEFT,right:width-RIGHT,top:13,bottom:height-28};
+  }
   function drawWave(){
-    const canvas=$("waveCanvas"), rect=canvas.getBoundingClientRect();
-    const width=Math.max(100,rect.width),height=Math.max(100,rect.height),dpr=Math.min(2,window.devicePixelRatio||1);
+    const canvas=$("waveCanvas"),g=plotGeometry(canvas);
+    const {width,height,left,right,top,bottom}=g,dpr=Math.min(2,window.devicePixelRatio||1);
     const w=Math.round(width*dpr),h=Math.round(height*dpr);
     if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
     const ctx=canvas.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);
-    const source=getSource(),left=LEFT,right=width-RIGHT,top=13,bottom=height-28,span=right-left,mid=(top+bottom)/2;
-    let start=0,end=source.duration;
-    if(state.zoom&&source.samples.length){const range=model.localRange(source.samples,source.sampleRate,state.cursor);start=range.start;end=range.end;}
-    const duration=end-start,availableEnd=state.recording?Math.min(end,source.available):source.samples.length?end:0;
+    const source=getSource(),rate=source.sampleRate,span=right-left,mid=(top+bottom)/2;
+    const full={first:0,last:Math.round(source.duration*rate)};
+    const view=!state.recording&&recorded&&state.view?state.view:full;
+    const start=view.first/rate,end=view.last/rate,length=view.last-view.first,duration=length/rate;
+    const last=Math.min(view.last,source.samples.length),available=Math.max(0,last-view.first);
+    const detail=available>0&&length<=span*1.5;
     let envelope=null,bins=0,peak=0;
-    if(source.samples.length>1&&availableEnd>start){
-      bins=Math.min(4096,Math.max(1,Math.floor(span*(availableEnd-start)/duration)));
-      envelope=model.waveformEnvelope(source.samples,source.sampleRate,start,availableEnd,bins);
-      for(let i=0;i<bins;i++)peak=Math.max(peak,Math.abs(envelope.minima[i]),Math.abs(envelope.maxima[i]));
+    if(available>0){
+      if(detail){
+        for(let i=view.first;i<last;i++)peak=Math.max(peak,Math.abs(source.samples[i]));
+      }else{
+        bins=Math.min(4096,Math.max(1,Math.floor(span*available/length)));
+        envelope=model.envelopeFrames(source.samples,view.first,last,bins);
+        for(let i=0;i<bins;i++)peak=Math.max(peak,Math.abs(envelope.minima[i]),Math.abs(envelope.maxima[i]));
+      }
     }
     const scale=state.verticalScale==="auto"&&!source.samples.length?1:model.waveformScale(Math.min(1,peak),state.verticalScale);
     const scaleText=state.verticalScale==="auto"?"Автомат (×"+fixed(scale,1)+")":"×"+fixed(scale,1);
@@ -126,17 +161,26 @@
     ctx.font="12px system-ui, sans-serif";ctx.fillStyle="#b7c4d1";ctx.textAlign="right";
     ctx.fillText("+"+fixed(1/scale,3),left-6,top+4);ctx.fillText("0",left-6,mid+4);ctx.fillText("−"+fixed(1/scale,3),left-6,bottom+4);
     const y=v=>mid-scale*v*(bottom-top)/2;
-    if(envelope){
+    if(available>0){
       ctx.save();ctx.beginPath();ctx.rect(left,top,span,bottom-top);ctx.clip();ctx.beginPath();ctx.strokeStyle="#f1ce70";ctx.lineWidth=1.5;
-      if(state.zoom){
-        const range=model.localRange(source.samples,source.sampleRate,state.cursor);
-        for(let i=range.first;i<range.last;i++){const x=left+(i/source.sampleRate-start)/duration*span;
-          if(i===range.first)ctx.moveTo(x,y(source.samples[i]));else ctx.lineTo(x,y(source.samples[i]));}
+      if(detail){
+        for(let i=view.first;i<last;i++){
+          const x=left+(i-view.first)/length*span;
+          if(i===view.first)ctx.moveTo(x,y(source.samples[i]));else ctx.lineTo(x,y(source.samples[i]));
+        }
+        if(available===1)ctx.lineTo(left+1,y(source.samples[view.first]));
       }else{
-        const filled=span*(availableEnd-start)/duration;
+        const filled=span*available/length;
         for(let i=0;i<bins;i++){const x=left+filled*(i+.5)/bins,hi=y(envelope.maxima[i]),lo=y(envelope.minima[i]);ctx.moveTo(x,hi);ctx.lineTo(x,lo===hi?lo+.5:lo);}
       }
       ctx.stroke();ctx.restore();
+    }
+    // A mouse selection spans the amplitude axis: it changes only the
+    // displayed time interval, not the signal or its vertical scale setting.
+    if(selection){
+      const x=left+Math.min(selection.a,selection.b)*span,w=Math.abs(selection.b-selection.a)*span;
+      ctx.fillStyle="rgba(143,217,232,.18)";ctx.fillRect(x,top,w,bottom-top);
+      ctx.strokeStyle="#8fd9e8";ctx.lineWidth=1;ctx.beginPath();ctx.rect(x,top,w,bottom-top);ctx.stroke();
     }
     const playTime=playback.audio?state.cursor:state.recording?source.available:null;
     if(playTime!==null&&playTime>=start&&playTime<=end){
@@ -145,14 +189,18 @@
       ctx.beginPath();ctx.moveTo(x,top);ctx.lineTo(x,bottom);ctx.stroke();
     }
     ctx.fillStyle="#b7c4d1";ctx.font="12px system-ui, sans-serif";
-    const ticks=width<420?2:4;
-    for(let i=0;i<=ticks;i++){ctx.textAlign=i===0?"left":i===ticks?"right":"center";
+    const ticks=width<420?2:4,ms=Boolean(state.view)&&duration<.2;
+    const precision=ms?Math.max(1,Math.min(3,Math.ceil(-Math.log10(duration*1000/ticks))+1)):
+      Math.max(2,Math.min(5,Math.ceil(-Math.log10(duration/ticks))+1));
+    for(let i=0;i<=ticks;i++){
+      ctx.textAlign=i===0?"left":i===ticks?"right":"center";
       const time=start+duration*i/ticks;
-      ctx.fillText(state.zoom?fixed(time*1000,1)+" мсек":fixed(time,2)+" сек",left+span*i/ticks,height-7);}
+      ctx.fillText(fixed(ms?time*1000:time,precision)+(ms?" мсек":" сек"),left+span*i/ticks,height-7);
+    }
     if(!source.samples.length&&!state.recording){ctx.textAlign="center";ctx.fillText("Бичих товчийг дарна уу",left+span/2,mid-20);}
-    $("waveCaption").textContent=(state.zoom?seconds(start)+"–"+seconds(end):"0–"+seconds(source.duration))+
+    $("waveCaption").textContent=(state.view?fixed(start,5)+"–"+fixed(end,5)+" сек":"0–"+seconds(source.duration))+
       (playTime!==null?" · "+seconds(playTime):"");
-    $("waveHint").textContent=state.recording?"Бичиж байна":!recorded?"":state.zoom?"Чирж шилжүүлнэ":"Товшиж томруулна";
+    $("waveHint").textContent=state.recording?"Бичиж байна":!recorded?"":state.view?"Чирж сонгоно · Хоёр хуруугаар томруулж, шилжүүлнэ":"Чирж сонгоно · Хоёр хуруугаар томруулна";
   }
   function requestDraw(){if(drawRequested)return;drawRequested=true;requestAnimationFrame(()=>{drawRequested=false;drawWave();});}
   function followPlayback(audio) {
@@ -275,6 +323,7 @@
       renderControls();
       return;
     }
+    clearGesture();
     stopPlayback();
     state.statusKey = ""; state.statusDetail = "";
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -373,7 +422,7 @@
       pendingMicSession = null;
       clearTimeout(attempt.deadline);
       attempt.context = null; attempt.stream = null; // Ownership transferred to active mic.
-      state.zoom = false;
+      clearView();
       recorded=null;state.cursor=0;
       mic.timer = setInterval(() => { renderControls(); requestDraw(); }, 100);
       mic.deadline = setTimeout(() => finishMic(mic, "stalled"), 3500);
@@ -395,39 +444,103 @@
   }
 
 
-  function toggleZoom(){if(!recorded||state.recording||state.micPending)return;state.zoom=!state.zoom;renderControls();requestDraw();}
-  function timeFromPointer(event){
-    const rect=$("waveCanvas").getBoundingClientRect();
-    return model.clamp((event.clientX-rect.left-LEFT)/Math.max(1,rect.width-LEFT-RIGHT),0,1)*recorded.duration;
+  function updateView(view){
+    setView(view);renderControls();requestDraw();
   }
-  $("waveCanvas").addEventListener("pointerdown",event=>{
-    if(!recorded||state.recording||state.micPending||playback.audio)return;
-    pointer.active=true;pointer.moved=false;pointer.id=event.pointerId;pointer.startX=event.clientX;pointer.cursor=state.cursor;
-    $("waveCanvas").setPointerCapture(event.pointerId);
-  });
-  $("waveCanvas").addEventListener("pointermove",event=>{
-    if(!pointer.active||event.pointerId!==pointer.id)return;
-    const delta=event.clientX-pointer.startX;
-    if(Math.abs(delta)>5)pointer.moved=true;
-    if(state.zoom){const width=Math.max(1,$("waveCanvas").getBoundingClientRect().width-LEFT-RIGHT);
-      state.cursor=model.clamp(pointer.cursor-delta/width*model.LOCAL_SECONDS,0,recorded.duration);requestDraw();}
-  });
-  function releasePointer(event){
-    if(!pointer.active||event.pointerId!==pointer.id)return;pointer.active=false;
-    if(event.type==="pointerup"&&!pointer.moved){if(!state.zoom)state.cursor=timeFromPointer(event);toggleZoom();}
+  function resetZoom(){
+    if(!canZoom())return;
+    clearView();renderControls();requestDraw();
   }
-  $("waveCanvas").addEventListener("pointerup",releasePointer);
-  $("waveCanvas").addEventListener("pointercancel",releasePointer);
-  $("waveCanvas").addEventListener("keydown",event=>{
-    if(!recorded||state.recording||state.micPending)return;
-    if(event.key==="Enter"||event.key===" "){event.preventDefault();toggleZoom();return;}
-    if(state.zoom&&!playback.audio&&["ArrowLeft","ArrowRight","Home","End"].includes(event.key)){
-      event.preventDefault();
-      state.cursor=event.key==="Home"?0:event.key==="End"?recorded.duration:model.clamp(state.cursor+(event.key==="ArrowRight"?.01:-.01),0,recorded.duration);
-      requestDraw();
+  function undoZoom(){
+    if(!canZoom())return;
+    clearGesture();
+    if(viewHistory.length)updateView(viewHistory.pop());
+    else resetZoom();
+  }
+  function editView(next){
+    const before=currentView();
+    updateView(next);rememberView(before);renderControls();
+  }
+  function point(event){
+    const g=plotGeometry($("waveCanvas")),x=event.clientX-g.rect.left,y=event.clientY-g.rect.top;
+    return {x,y,f:model.clamp((x-g.left)/(g.right-g.left),0,1),
+      inside:x>=g.left&&x<=g.right&&y>=g.top&&y<=g.bottom};
+  }
+  function pinchInfo(){
+    const [a,b]=[...pointers.values()];
+    const span=plotGeometry($("waveCanvas")).right-LEFT;
+    return {distance:Math.max(12,Math.hypot(b.x-a.x,b.y-a.y)),
+      anchor:model.clamp(((a.x+b.x)/2-LEFT)/span,0,1)};
+  }
+  const canvas=$("waveCanvas");
+  canvas.addEventListener("pointerdown",event=>{
+    if(!canZoom()||event.button!==0||pointers.size>=2)return;
+    const p=point(event);
+    if(!p.inside&&!pointers.size)return;
+    if(pointers.size&&(!gesture?.touch||event.pointerType!=="touch"))return;
+    pointers.set(event.pointerId,p);
+    try{canvas.setPointerCapture(event.pointerId);}catch(_){}
+    if(!gesture){
+      gesture={before:currentView(),base:currentView(),touch:event.pointerType==="touch",origin:p,mode:event.pointerType==="touch"?"pan":"select"};
+      if(!gesture.touch)selection={a:p.f,b:p.f};
+    }else{
+      gesture.base=currentView();gesture.mode="pinch";gesture.pinch=pinchInfo();selection=null;
+    }
+    requestDraw();
+  });
+  canvas.addEventListener("pointermove",event=>{
+    if(!gesture||!pointers.has(event.pointerId))return;
+    if(!canZoom()){clearGesture();requestDraw();return;}
+    const p=point(event);pointers.set(event.pointerId,p);
+    if(gesture.mode==="pinch"&&pointers.size===2){
+      const now=pinchInfo(),initial=gesture.pinch;
+      updateView(model.zoomView(recorded.samples.length,gesture.base,initial.anchor,now.distance/initial.distance,now.anchor));
+    }else if(gesture.mode==="pan"){
+      const delta=(gesture.origin.f-p.f)*(gesture.base.last-gesture.base.first);
+      if(Math.abs(p.x-gesture.origin.x)>=3||gesture.moved){gesture.moved=true;updateView(model.panView(recorded.samples.length,gesture.base,delta));}
+    }else if(gesture.mode==="select"){
+      selection={a:gesture.origin.f,b:p.f};requestDraw();
     }
   });
-  $("zoomButton").addEventListener("click",toggleZoom);
+  function endPointer(event){
+    if(!gesture||!pointers.has(event.pointerId))return;
+    const p=point(event),g=gesture;
+    pointers.delete(event.pointerId);
+    if(g.mode==="select"&&canZoom()){
+      const span=plotGeometry(canvas).right-LEFT;
+      if(Math.abs(p.f-g.origin.f)*span>=6)setView(model.selectionView(recorded.samples.length,g.base,g.origin.f,p.f));
+    }
+    if(pointers.size===1&&g.touch){
+      g.base=currentView();g.origin=[...pointers.values()][0];g.mode="pan";g.moved=false;
+      requestDraw();return;
+    }
+    selection=null;gesture=null;
+    if(canZoom())rememberView(g.before);
+    renderControls();requestDraw();
+  }
+  function cancelPointer(event){
+    if(!gesture||!pointers.has(event.pointerId))return;
+    const before=gesture.before;clearGesture();
+    if(canZoom())setView(before);
+    renderControls();requestDraw();
+  }
+  canvas.addEventListener("pointerup",endPointer);
+  canvas.addEventListener("pointercancel",cancelPointer);
+  canvas.addEventListener("lostpointercapture",cancelPointer);
+  canvas.addEventListener("keydown",event=>{
+    if(!canZoom())return;
+    const key=event.key;
+    if(!["Enter"," ","+","=","-","Escape","ArrowLeft","ArrowRight","Home","End"].includes(key))return;
+    event.preventDefault();
+    if(key==="Escape"){resetZoom();return;}
+    if(key==="-"){undoZoom();return;}
+    const view=currentView(),total=recorded.samples.length,n=view.last-view.first;
+    if(["Enter"," ","+","="].includes(key))editView(model.zoomView(total,view,.5,2));
+    else if(key==="Home"||key==="End")editView(model.boundedView(total,key==="Home"?0:total-n,n));
+    else editView(model.panView(total,view,n*(key==="ArrowLeft"?-.2:.2)));
+  });
+  $("zoomButton").addEventListener("click",resetZoom);
+  $("zoomBackButton").addEventListener("click",undoZoom);
   $("playButton").addEventListener("click",playSelected);
   let stoppedPointer=false;
   $("recordButton").addEventListener("pointerdown",event=>{
@@ -456,10 +569,11 @@
   function hide(){
     if(state.micPending){pendingMicTicket++;state.micPending=false;releasePendingMic();state.statusKey="hidden";}
     if(state.recording)finishMic(state.recording,"hidden");
-    stopPlayback();renderControls();requestDraw();
+    if(gesture&&canZoom())setView(gesture.before);
+    clearGesture();stopPlayback();renderControls();requestDraw();
   }
   document.addEventListener("visibilitychange",()=>{if(document.hidden)hide();});
-  window.addEventListener("pagehide",()=>{hide();recorded=null;state.zoom=false;state.cursor=0;state.statusKey="";renderControls();});
+  window.addEventListener("pagehide",()=>{hide();clearView();recorded=null;state.cursor=0;state.statusKey="";renderControls();});
   window.addEventListener("resize",requestDraw);
   if(window.ResizeObserver)new window.ResizeObserver(requestDraw).observe($("waveCanvas"));
   renderControls();requestDraw();
