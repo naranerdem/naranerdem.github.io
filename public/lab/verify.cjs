@@ -55,10 +55,10 @@ const run=async(read,assert)=>{
   const recorderHtml=read("sound-waveform/index.html");
   assert.ok(recorderHtml.indexOf('id="volumeSlider"')<recorderHtml.indexOf('id="settings"'));
   assert.match(recorderHtml.slice(recorderHtml.indexOf('id="settings"')),/id="verticalScaleSlider"/);
-  function harness(kind,{permissionPending=false,devices=[],platform="",trackLabel="",trackSettings={},maxTouchPoints=0}={}){
+  function harness(kind,{permissionPending=false,devices=[],platform="",trackLabel="",trackSettings={},maxTouchPoints=0,userAgent="",captureQuery="",scriptAvailable=true,workletAvailable=true}={}){
     const elements=new Map(),frames=[],timers=new Map(),events=[],media=[],captures=[];
     let next=0,grant,clock=0;
-    const timeouts=new Map(),constraints=[],strokes=[];
+    const timeouts=new Map(),constraints=[],strokes=[],processors=[],modules=[],wavs=[];
     const ctx2d=Object.fromEntries(["setTransform","clearRect","beginPath","moveTo","lineTo","stroke","fillText","fillRect","save","rect","clip","restore"].map(k=>[k,()=>{}]));
     ctx2d.stroke=()=>strokes.push("stroke");
     const selections=[],labels=[],trace=[];ctx2d.fillRect=(...args)=>selections.push(args);
@@ -82,7 +82,14 @@ const run=async(read,assert)=>{
       addEventListener(k,f){trackEvents.set(k,f);}},stream={getTracks(){return[track];},getAudioTracks(){return[track];}};
     const param=()=>({setValueAtTime(){},setTargetAtTime(){},cancelScheduledValues(){}});
     class AudioContext{
-      constructor(options){contexts.push(options||{});this.sampleRate=48000;this.currentTime=0;this.state="suspended";this.destination={};this.audioWorklet={addModule:async()=>{}};}
+      constructor(options){contexts.push(options||{});this.sampleRate=48000;this.currentTime=0;this.state="suspended";this.destination={};
+        if(workletAvailable)this.audioWorklet={addModule:async name=>{modules.push(name);}};
+        if(!scriptAvailable)this.createScriptProcessor=undefined;
+      }
+      createScriptProcessor(size,inputs,outputs){
+        const node={size,inputs,outputs,onaudioprocess:null,connect(){},disconnect(){events.push("processor.disconnect");}};
+        processors.push(node);return node;
+      }
       resume(){this.state="running";return Promise.resolve();}
       close(){this.state="closed";events.push("context.close");return Promise.resolve();}
       createOscillator(){return {type:"",frequency:param(),connect(){},disconnect(){},start(){events.push("osc.start");},stop(){events.push("osc.stop");}};}
@@ -97,13 +104,14 @@ const run=async(read,assert)=>{
       const a={currentTime:0,volume:1,play(){events.push("audio.play");return Promise.resolve();},pause(){events.push("audio.pause");},removeAttribute(){},load(){}};
       media.push(a);return a;}};
     const raf=f=>frames.push(f), timer=f=>{const i=++next;timers.set(i,f);return i;},clear=i=>timers.delete(i);
-    const window={PitchModel:pitch,WaveformModel:wave,AudioContext,AudioWorkletNode,devicePixelRatio:1,requestAnimationFrame:raf,addEventListener(){}};
-    const navigator={platform,maxTouchPoints,mediaDevices:{enumerateDevices:async()=>devices,getUserMedia(c){constraints.push(c);events.push("mic.permission");return permissionPending?new Promise(r=>{grant=r;}):Promise.resolve(stream);}}};
+    const window={PitchModel:pitch,WaveformModel:wave,AudioContext,AudioWorkletNode:workletAvailable?AudioWorkletNode:undefined,location:{search:captureQuery},devicePixelRatio:1,requestAnimationFrame:raf,addEventListener(){}};
+    const navigator={platform,maxTouchPoints,userAgent,mediaDevices:{enumerateDevices:async()=>devices,getUserMedia(c){constraints.push(c);events.push("mic.permission");return permissionPending?new Promise(r=>{grant=r;}):Promise.resolve(stream);}}};
     const timeout=f=>{const i=++next;timeouts.set(i,f);return i;},clearTimeoutTest=i=>timeouts.delete(i);
-    const URL={createObjectURL(){return "blob:test";},revokeObjectURL(){events.push("url.revoke");}};
-    Function("window","document","navigator","AudioWorkletNode","URL","Blob","requestAnimationFrame","setInterval","clearInterval","setTimeout","clearTimeout","performance",read(kind+"/app.js"))(window,document,navigator,AudioWorkletNode,URL,globalThis.Blob||function(){},raf,timer,clear,timeout,clearTimeoutTest,{now:()=>clock});
+    class TestBlob{constructor(parts,options){this.parts=parts;this.type=options?.type;}}
+    const URL={createObjectURL(blob){wavs.push(blob.parts[0]);return "blob:test";},revokeObjectURL(){events.push("url.revoke");}};
+    Function("window","document","navigator","AudioWorkletNode","URL","Blob","requestAnimationFrame","setInterval","clearInterval","setTimeout","clearTimeout","performance",read(kind+"/app.js"))(window,document,navigator,AudioWorkletNode,URL,TestBlob,raf,timer,clear,timeout,clearTimeoutTest,{now:()=>clock});
     const draw=()=>{for(const f of frames.splice(0))f();};
-    return {element,draw,events,captures,media,constraints,strokes,selections,labels,trace,contexts,trackEvent:k=>trackEvents.get(k)?.(),grant:()=>grant(stream),advance(ms){clock+=ms;},expire(){for(const f of [...timeouts.values()])f();draw();},tick(seconds){for(const a of media)a.currentTime=seconds;for(const f of [...timers.values()])f();draw();}};
+    return {element,draw,events,captures,media,constraints,strokes,selections,labels,trace,contexts,processors,modules,wavs,trackEvent:k=>trackEvents.get(k)?.(),grant:()=>grant(stream),advance(ms){clock+=ms;},expire(){for(const f of [...timeouts.values()])f();draw();},tick(seconds){for(const a of media)a.currentTime=seconds;for(const f of [...timers.values()])f();draw();}};
   }
   const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
   const p=harness("sound-pitch");p.draw();
@@ -251,8 +259,78 @@ const run=async(read,assert)=>{
   mac.element("recordButton").fire("click");await flush();
   assert.equal(mac.constraints[1].audio.deviceId.exact,"iphone");
   mac.element("recordButton").fire("click");
+  const safariUA="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/26.2 Safari/605.1.15";
+  const safariOpts={platform:"MacIntel",userAgent:safariUA,trackLabel:"MacBook Pro Microphone",trackSettings:{channelCount:2,sampleRate:44100}};
+  const safari=harness("sound-waveform",safariOpts);
+  safari.element("durationSlider").fire("input",{value:"1"});
+  safari.element("recordButton").fire("click");await flush();
+  assert.equal(safari.processors.length,1);assert.equal(safari.modules.length,0);assert.equal(safari.captures.length,0);
+  assert.equal(safari.processors[0].size,4096);assert.equal(safari.processors[0].inputs,2);
+  assert.match(safari.element("microphoneInfo").textContent,/ScriptProcessor/);
+  assert.match(safari.element("status").textContent,/бэлдэж байна/);
+  // Send a reproducible opposite-phase stereo stream; capture only channel 0.
+  // The synthetic pre-roll has a distinct value, so WAV bytes verify its removal.
+  function scriptBlock(h,index,{jump=0,rate=48000}={}){
+    const node=h.processors.at(-1),n=node.size,first=index*n;
+    const left=Float32Array.from({length:n},(_,j)=>first+j<9600?-.5:.25);
+    const right=Float32Array.from(left,v=>-v),out=new Float32Array(n).fill(1);
+    const receive=node.onaudioprocess;
+    if(receive)receive({playbackTime:1+(first+jump)/48000,inputBuffer:{numberOfChannels:2,sampleRate:rate,getChannelData:i=>i===0?left:right},
+      outputBuffer:{numberOfChannels:1,getChannelData:()=>out}});
+    if(receive)assert.ok(out.every(v=>v===0),"compatibility output must be silent");
+  }
+  scriptBlock(safari,0);scriptBlock(safari,1);safari.draw();
+  assert.match(safari.element("status").textContent,/бэлдэж байна/);
+  scriptBlock(safari,2);safari.draw();
+  assert.match(safari.element("status").textContent,/Бичиж байна/);
+  for(let i=3;i<15;i++){safari.advance(86);scriptBlock(safari,i);safari.draw();}
+  assert.equal(safari.element("waveCaption").textContent,"0–1 сек");
+  assert.equal(safari.processors[0].onaudioprocess,null);
+  assert.ok(safari.events.includes("track.stop"));assert.ok(safari.events.includes("processor.disconnect"));
+  safari.element("playButton").fire("click");await flush();
+  const safariWav=new DataView(safari.wavs.at(-1));
+  assert.equal(safariWav.getUint32(24,true),48000);assert.equal(safariWav.getUint32(40,true),96000);
+  for(let i=44;i<safariWav.byteLength;i+=2)assert.equal(safariWav.getInt16(i,true),8192);
+  safari.element("playButton").fire("click");
+  // Manual stop retains the already delivered, contiguous samples.
+  safari.element("recordButton").fire("click");await flush();
+  for(let i=0;i<4;i++)scriptBlock(safari,i);
+  safari.element("recordButton").fire("click");safari.draw();
+  assert.equal(safari.element("waveCaption").textContent,"0–0.14 сек");
+  assert.equal(safari.processors.at(-1).onaudioprocess,null);
+  // A skipped timestamp ends the take rather than compressing time.
+  const interrupted=harness("sound-waveform",safariOpts);
+  interrupted.element("recordButton").fire("click");await flush();
+  for(let i=0;i<4;i++)scriptBlock(interrupted,i);
+  scriptBlock(interrupted,4,{jump:4096});interrupted.draw();
+  assert.match(interrupted.element("status").textContent,/Бичлэг тасалдлаа/);
+  assert.equal(interrupted.element("waveCaption").textContent,"0–0.14 сек");
+  assert.equal(interrupted.processors[0].onaudioprocess,null);
+  // Safari's previous mechanism remains available for direct A/B comparison.
+  const forced=harness("sound-waveform",{...safariOpts,captureQuery:"?capture=worklet"});
+  forced.element("recordButton").fire("click");await flush();
+  assert.equal(forced.processors.length,0);assert.equal(forced.captures.length,1);assert.equal(forced.modules.length,1);
+  forced.element("recordButton").fire("click");
+  const forcedScript=harness("sound-waveform",{captureQuery:"?capture=script",workletAvailable:false});
+  forcedScript.element("recordButton").fire("click");await flush();
+  assert.equal(forcedScript.processors.length,1);assert.equal(forcedScript.modules.length,0);
+  forcedScript.element("recordButton").fire("click");
+  const noScript=harness("sound-waveform",{...safariOpts,captureQuery:"?capture=script",scriptAvailable:false});
+  noScript.element("recordButton").fire("click");await flush();
+  assert.equal(noScript.processors.length,0);assert.equal(noScript.captures.length,0);assert.equal(noScript.constraints.length,0);
+  assert.ok(noScript.events.includes("context.close"));
+  // If the old API is absent, desktop Safari can still use AudioWorklet.
+  const unavailable=harness("sound-waveform",{...safariOpts,scriptAvailable:false});
+  unavailable.element("recordButton").fire("click");await flush();
+  assert.equal(unavailable.captures.length,1);unavailable.element("recordButton").fire("click");
+  const chrome=harness("sound-waveform",{...safariOpts,userAgent:"Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36"});
+  chrome.element("recordButton").fire("click");await flush();
+  assert.equal(chrome.captures.length,1);assert.equal(chrome.processors.length,0);chrome.element("recordButton").fire("click");
+  const safariPending=harness("sound-waveform",{...safariOpts,permissionPending:true});
+  safariPending.element("recordButton").fire("click");safariPending.element("recordButton").fire("click");safariPending.grant();await flush();
+  assert.equal(safariPending.processors.length,0);assert.ok(safariPending.events.includes("track.stop"));
   // Phones retain the original capture timing and ordinary audio context.
-  const ipad=harness("sound-waveform",{platform:"MacIntel",maxTouchPoints:5,trackLabel:"iPad Microphone"});
+  const ipad=harness("sound-waveform",{platform:"MacIntel",maxTouchPoints:5,userAgent:safariUA,trackLabel:"iPad Microphone"});
   ipad.element("recordButton").fire("click");await flush();
   assert.equal(ipad.captures[0].options.processorOptions.warmupFrames,0);
   assert.equal(ipad.captures[0].options.processorOptions.chunkFrames,1024);

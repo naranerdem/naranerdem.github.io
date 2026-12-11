@@ -37,6 +37,7 @@
     if(!micInfo){el.textContent="";el.hidden=true;return;}
     const i=micInfo,flag=v=>v===undefined?"?":v?"асаалттай":"унтраалттай";
     const bits=[i.label,i.rate+" Гц (PCM)"];
+    if(i.method)bits.push("Бичлэгийн арга: "+i.method);
     if(i.trackRate)bits.push("Оролт "+i.trackRate+" Гц");
     if(i.channels)bits.push(i.channels+" суваг");
     if(i.actualChannels&&i.actualChannels!==i.channels)bits.push("PCM оролт "+i.actualChannels+" суваг");
@@ -109,6 +110,19 @@
   // microphone access just to populate the list.
   let audioInputs=[], chosenInput="", inputRefresh=0;
   const isMac=/Mac/i.test(navigator.platform||"") && !(navigator.maxTouchPoints>1);
+  const ua=navigator.userAgent||"";
+  const desktopSafari=isMac&&/Version\/[\d.]+.*Safari\//.test(ua)&&!/Chrome|Chromium|CriOS|Edg\/|OPR\//.test(ua);
+  // Safari has exhibited intermittent corruption of AudioWorklet microphone
+  // samples (WebKit #244203). Keep the compatibility path narrowly scoped.
+  const captureOverride=/(?:^|[?&])capture=(worklet|script)(?:&|$)/.exec(window.location?.search||"")?.[1];
+  function captureMethod(context){
+    const worklet=Boolean(context.audioWorklet?.addModule&&window.AudioWorkletNode);
+    const script=typeof context.createScriptProcessor==="function";
+    if(captureOverride==="worklet")return worklet?"worklet":null;
+    if(captureOverride==="script")return script?"script":null;
+    if(desktopSafari&&script)return "script";
+    return worklet?"worklet":null;
+  }
   const builtIn=d=>/macbook|imac|mac studio|mac mini|built[ -]?in|internal|integrated|суурилуулсан/i.test(d.label||"") &&
     !/iphone|continuity/i.test(d.label||"");
   const phone=d=>/iphone|continuity/i.test(d.label||"");
@@ -321,7 +335,14 @@
   }
   function disposeMic(mic) {
     clearTimeout(mic.deadline);
-    if (mic.worklet) { mic.worklet.port.onmessage = null; try { mic.worklet.disconnect(); } catch (_) {} }
+    if (mic.worklet) {
+      mic.worklet.port.onmessage=null;mic.worklet.onprocessorerror=null;
+      try {mic.worklet.disconnect();}catch(_){}
+    }
+    if(mic.processor){
+      mic.processor.onaudioprocess=null;
+      try{mic.processor.disconnect();}catch(_){}
+    }
     if (mic.source) try { mic.source.disconnect(); } catch (_) {}
     if (mic.sink) try { mic.sink.disconnect(); } catch (_) {}
     releaseMedia(mic);
@@ -353,9 +374,51 @@
     // Tell the worklet to finish too, even though the UI and media tracks do
     // not wait for its reply. This is useful on browsers with delayed graph teardown.
     try { mic.worklet?.port.postMessage({ type: "stop" }); } catch (_) {}
-    // Keep the PCM already delivered (at most one worklet chunk is in flight),
-    // and release the device immediately rather than waiting for a port reply.
+    // Keep the PCM already delivered and release the device immediately
+    // rather than waiting for another capture callback.
     finishMic(mic, "manual");
+  }
+
+  // A narrowly scoped legacy PCM transport. The ordinary AudioWorklet
+  // path remains the default elsewhere. No monitoring and no lossy encoder.
+  function createScriptCapture(mic,receive){
+    const count=mic.info.channels;
+    const channels=Number.isInteger(count)&&count>=1&&count<=32?count:1;
+    const node=mic.context.createScriptProcessor(4096,channels,1);
+    node.channelInterpretation="discrete";
+    const warmupLimit=isMac?Math.round(.2*mic.sampleRate):0;
+    let warmup=warmupLimit,expectedTime=null;
+    node.onaudioprocess=event=>{
+      if(state.recording!==mic)return;
+      try{
+        const output=event.outputBuffer;
+        for(let i=0;i<output.numberOfChannels;i++)output.getChannelData(i).fill(0);
+        const buffer=event.inputBuffer,rate=mic.sampleRate;
+        const input=buffer.numberOfChannels?buffer.getChannelData(0):null;
+        const length=input?.length||0;
+        const time=Number.isFinite(event.playbackTime)&&event.playbackTime>0?event.playbackTime:null;
+        // A whole missing audio buffer must not become time compression.
+        // Allow modest implementation-specific timestamp jitter.
+        const gap=time!==null&&expectedTime!==null&&Math.abs(time-expectedTime)>Math.max(.005,length/(4*rate));
+        if(!length||gap){
+          if(mic.written){finishMic(mic,"stalled");return;}
+          warmup=warmupLimit;expectedTime=null;
+          if(!length)return;
+        }
+        if(buffer.sampleRate!==rate){finishMic(mic,"stalled");return;}
+        expectedTime=time===null?null:time+length/rate;
+        const skip=Math.min(warmup,length);warmup-=skip;
+        if(skip===length)return;
+        const wanted=Math.min(length-skip,mic.buffer.length-mic.written);
+        if(!wanted)return;
+        let usable=0;
+        while(usable<wanted&&Number.isFinite(input[skip+usable]))usable++;
+        if(!mic.started)receive({type:"started",channels:buffer.numberOfChannels});
+        if(usable)receive({type:"chunk",offset:mic.written,samples:input.subarray(skip,skip+usable)});
+        if(usable<wanted&&state.recording===mic)finishMic(mic,"stalled");
+      }catch(_){finishMic(mic,"stalled");}
+    };
+    return node;
   }
 
   async function recordMic() {
@@ -373,7 +436,7 @@
     stopPlayback();
     state.statusKey = ""; state.statusDetail = "";
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!navigator.mediaDevices?.getUserMedia || !AudioContextClass || !window.AudioWorkletNode) {
+    if (!navigator.mediaDevices?.getUserMedia || !AudioContextClass) {
       state.statusKey = "micUnavailable"; renderControls(); return;
     }
     const requestedInput=chosenInput||automaticInput();
@@ -396,6 +459,8 @@
     try {
       // Both calls originate in the user gesture (important on mobile browsers).
       attempt.context = isMac?new AudioContextClass({latencyHint:"balanced"}):new AudioContextClass();
+      const method=captureMethod(attempt.context);
+      if(!method)throw new Error("unsupported");
       const resume = Promise.resolve(attempt.context.resume()).then(() => null, error => error);
       const audio={echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:{ideal:1}};
       if(requestedInput)audio.deviceId={exact:requestedInput};
@@ -407,6 +472,7 @@
       // proceed to record it or silently open a second microphone.
       const track=attempt.stream.getAudioTracks()[0];
       micInfo=describeInput(track,attempt.context.sampleRate);
+      micInfo.method=method==="script"?"ScriptProcessor":"AudioWorklet";
       renderMicInfo();
       if(!chosenInput&&isMac&&phone(track||{})) {
         state.statusKey="selectMic";state.micPending=false;
@@ -420,29 +486,20 @@
       const resumeError = await resume;
       if (resumeError) throw resumeError;
       if (ticket !== pendingMicTicket) return;
-      if (!attempt.context.audioWorklet) throw new Error("unsupported");
-      await attempt.context.audioWorklet.addModule("microphone-worklet.js?v=3");
-      if (ticket !== pendingMicTicket) return;
+      if(method==="worklet"){
+        await attempt.context.audioWorklet.addModule("microphone-worklet.js?v=3");
+        if(ticket!==pendingMicTicket)return;
+      }
       if (!Number.isFinite(attempt.context.sampleRate) || attempt.context.sampleRate < 8000 || attempt.context.sampleRate > 192000) throw new Error("unsupported");
       const mic = {
         context: attempt.context, stream: attempt.stream, seconds: state.duration,
         sampleRate: attempt.context.sampleRate,
         buffer: new Float32Array(Math.round(attempt.context.sampleRate * state.duration)),
-        written: 0, source: null, worklet: null, sink: null, deadline: null, nextDraw: 0,
+        written: 0, source: null, worklet: null, processor: null, sink: null, deadline: null, nextDraw: 0,
         started:false,warming:isMac,info:micInfo,
       };
-      mic.worklet = new AudioWorkletNode(mic.context, "sol-short-mic", {
-        numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
-        processorOptions: { seconds: state.duration, warmupFrames:isMac?Math.round(mic.sampleRate*.2):0,
-          chunkFrames:isMac?2048:1024 }
-      });
-      mic.source = mic.context.createMediaStreamSource(mic.stream);
-      mic.sink = mic.context.createGain(); mic.sink.gain.value = 0;
-      mic.source.connect(mic.worklet); mic.worklet.connect(mic.sink);
-      mic.sink.connect(mic.context.destination);
-      mic.worklet.port.onmessage = event => {
-        if (state.recording !== mic) return;
-        const data = event.data;
+      const receive=data=>{
+        if(state.recording!==mic)return;
         if(data?.type==="started"){
           mic.started=true;mic.warming=false;
           mic.info.actualChannels=Number(data.channels)||null;
@@ -474,7 +531,22 @@
           finishMic(mic,data.frames===mic.written?data.reason:"stalled");
         }
       };
-      mic.worklet.onprocessorerror=()=>finishMic(mic,"stalled");
+      if(method==="script"){
+        mic.processor=createScriptCapture(mic,receive);
+      }else{
+        mic.worklet=new AudioWorkletNode(mic.context,"sol-short-mic",{
+          numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1],
+          processorOptions:{seconds:state.duration,warmupFrames:isMac?Math.round(mic.sampleRate*.2):0,
+            chunkFrames:isMac?2048:1024}
+        });
+        mic.worklet.port.onmessage=event=>receive(event.data);
+        mic.worklet.onprocessorerror=()=>finishMic(mic,"stalled");
+      }
+      const capture=mic.processor||mic.worklet;
+      mic.source=mic.context.createMediaStreamSource(mic.stream);
+      mic.sink=mic.context.createGain();mic.sink.gain.value=0;
+      mic.source.connect(capture);capture.connect(mic.sink);
+      mic.sink.connect(mic.context.destination);
       mic.stream.getAudioTracks().forEach(track=>{
         const interrupted=()=>{if(state.recording===mic)finishMic(mic,"stalled");};
         track.addEventListener("ended",interrupted);
