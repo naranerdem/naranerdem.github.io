@@ -13,6 +13,17 @@ const run=async(read,assert)=>{
   const env=wave.waveformEnvelope(samples,48000,0,.1,100);
   assert.ok(Math.max(...env.maxima)>.249);
   assert.equal(wave.waveformScale(.02),45);
+  const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-10,`Expected ${a} near ${b}`);
+  const amp=wave.amplitudeSelection({min:-1,max:1},.1,.4);
+  close(amp.min,.2);close(amp.max,.8);
+  const reversed=wave.amplitudeSelection({min:-1,max:1},.4,.1);
+  close(reversed.min,amp.min);close(reversed.max,amp.max);
+  const nested=wave.amplitudeSelection(amp,.25,.75);
+  close(nested.min,.35);close(nested.max,.65);
+  const negative=wave.amplitudeSelection({min:-1,max:1},.6,.9);
+  close(negative.min,-.8);close(negative.max,-.2);
+  const limit=wave.amplitudeSelection({min:-1,max:1},1,1);
+  close(limit.max-limit.min,1e-5);close(limit.min,-1);
   const full={first:0,last:4800};
   const middle=wave.selectionView(4800,full,.25,.75);
   assert.equal(middle.first,1200);assert.equal(middle.last,3600);
@@ -50,7 +61,11 @@ const run=async(read,assert)=>{
     const timeouts=new Map(),constraints=[],strokes=[];
     const ctx2d=Object.fromEntries(["setTransform","clearRect","beginPath","moveTo","lineTo","stroke","fillText","fillRect","save","rect","clip","restore"].map(k=>[k,()=>{}]));
     ctx2d.stroke=()=>strokes.push("stroke");
-    const selections=[];ctx2d.fillRect=(...args)=>selections.push(args);
+    const selections=[],labels=[],trace=[];ctx2d.fillRect=(...args)=>selections.push(args);
+    ctx2d.clearRect=()=>{trace.length=0;};
+    ctx2d.moveTo=(...args)=>{if(ctx2d.strokeStyle==="#f1ce70")trace.push(args);};
+    ctx2d.lineTo=(...args)=>{if(ctx2d.strokeStyle==="#f1ce70")trace.push(args);};
+    ctx2d.fillText=(...args)=>labels.push(args);
     const element=id=>{
       if(!elements.has(id)){
         const listeners=new Map();
@@ -86,7 +101,7 @@ const run=async(read,assert)=>{
     const URL={createObjectURL(){return "blob:test";},revokeObjectURL(){events.push("url.revoke");}};
     Function("window","document","navigator","AudioWorkletNode","URL","Blob","requestAnimationFrame","setInterval","clearInterval","setTimeout","clearTimeout","performance",read(kind+"/app.js"))(window,document,navigator,AudioWorkletNode,URL,globalThis.Blob||function(){},raf,timer,clear,timeout,clearTimeoutTest,{now:()=>clock});
     const draw=()=>{for(const f of frames.splice(0))f();};
-    return {element,draw,events,captures,media,constraints,strokes,selections,grant:()=>grant(stream),advance(ms){clock+=ms;},expire(){for(const f of [...timeouts.values()])f();draw();},tick(seconds){for(const a of media)a.currentTime=seconds;for(const f of [...timers.values()])f();draw();}};
+    return {element,draw,events,captures,media,constraints,strokes,selections,labels,trace,grant:()=>grant(stream),advance(ms){clock+=ms;},expire(){for(const f of [...timeouts.values()])f();draw();},tick(seconds){for(const a of media)a.currentTime=seconds;for(const f of [...timers.values()])f();draw();}};
   }
   const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
   const p=harness("sound-pitch");p.draw();
@@ -154,6 +169,56 @@ const run=async(read,assert)=>{
   r.element("playButton").fire("click");assert.ok(r.events.includes("url.revoke"));
   r.draw();assert.equal(caption(),"0.05–0.15 сек");
   r.element("zoomButton").fire("click");r.draw();assert.equal(caption(),"0–0.2 сек");
+  // Verify the actual y-axis labels and projected samples, not only the
+  // model interval. Use a known manual ±1 range for exact expectations.
+  r.element("verticalScaleSlider").fire("input",{value:"1"});r.draw();
+  const axis=()=>r.labels.filter(args=>args[1]===46).slice(-3).map(args=>Number(String(args[0]).replace("−","-")));
+  const checkAxis=(min,max)=>{const values=axis();close(values[0],max);close(values[1],(min+max)/2);close(values[2],min);};
+  const yy=f=>13+379*f;
+  const rect=(id,x1,y1,x2,y2)=>{canvas.fire("pointerdown",point(id,x1,"mouse",yy(y1)));
+    canvas.fire("pointermove",point(id,x2,"mouse",yy(y2)));r.draw();
+    canvas.fire("pointerup",point(id,x2,"mouse",yy(y2)));r.draw();};
+  checkAxis(-1,1);
+  rect(11,.25,.1,.75,.4);
+  assert.equal(caption(),"0.05–0.15 сек");checkAxis(.2,.8);
+  // The first envelope bin uses the actual extrema of the selected frames.
+  const selected=Float32Array.from({length:9600},(_,i)=>samples[i%4800]);
+  const env2=wave.envelopeFrames(selected,2400,7200,534);
+  close(r.trace[0][0],52.5);close(r.trace[0][1],13+379*(.8-env2.maxima[0])/.6);
+  close(r.trace[1][1],13+379*(.8-env2.minima[0])/.6);
+  assert.equal(r.element("verticalScaleReadout").textContent,"Сонгосон муж");
+  close(r.selections.at(-1)[0],at(.25));close(r.selections.at(-1)[1],yy(.1));
+  close(r.selections.at(-1)[2],267);close(r.selections.at(-1)[3],379*.3);
+  rect(12,.75,.75,.25,.25);
+  assert.equal(caption(),"0.075–0.125 сек");checkAxis(.35,.65);
+  r.element("zoomBackButton").fire("click");r.draw();
+  assert.equal(caption(),"0.05–0.15 сек");checkAxis(.2,.8);
+  // Touch gestures retain the explicit y range.
+  canvas.fire("pointerdown",point(13,.375,"touch"));canvas.fire("pointerdown",point(14,.625,"touch"));
+  canvas.fire("pointermove",point(13,.25,"touch"));canvas.fire("pointermove",point(14,.75,"touch"));r.draw();
+  assert.equal(caption(),"0.075–0.125 сек");checkAxis(.2,.8);
+  canvas.fire("pointerup",point(13,.25,"touch"));canvas.fire("pointerup",point(14,.75,"touch"));r.draw();
+  r.element("zoomBackButton").fire("click");r.draw();checkAxis(.2,.8);
+  // Slider clears amplitude crop without changing time.
+  r.element("verticalScaleSlider").fire("input",{value:"2"});r.draw();
+  assert.equal(caption(),"0.05–0.15 сек");checkAxis(-.5,.5);
+  r.element("zoomButton").fire("click");r.draw();assert.equal(caption(),"0–0.2 сек");checkAxis(-.5,.5);
+  // Vertical-only, negative crop: keep the complete time range.
+  rect(15,.5,.6,.5,.9);
+  assert.equal(caption(),"0–0.2 сек");checkAxis(-.4,-.1);
+  assert.equal(r.element("zoomButton").disabled,false);
+  // A narrow horizontal drag preserves an existing amplitude crop.
+  rect(16,.25,.5,.75,.5);assert.equal(caption(),"0.05–0.15 сек");checkAxis(-.4,-.1);
+  // Cancellation restores the preceding view.
+  canvas.fire("pointerdown",point(17,.25,"mouse",yy(.25)));canvas.fire("pointermove",point(17,.75,"mouse",yy(.75)));
+  canvas.fire("pointercancel",point(17,.75,"mouse",yy(.75)));r.draw();checkAxis(-.4,-.1);
+  r.element("zoomButton").fire("click");r.draw();assert.equal(caption(),"0–0.2 сек");checkAxis(-.5,.5);
+  // A new recording clears both ranges and zoom history.
+  rect(18,.25,.1,.75,.4);checkAxis(.1,.4);
+  r.element("recordButton").fire("click");await flush();r.draw();
+  assert.equal(r.element("zoomButton").disabled,true);
+  r.captures[1].port.onmessage({data:{type:"chunk",samples}});
+  r.element("recordButton").fire("click");r.draw();assert.equal(caption(),"0–0.1 сек");checkAxis(-.5,.5);
   const pending=harness("sound-waveform",{permissionPending:true});
   pending.element("recordButton").fire("click");pending.element("recordButton").fire("click");pending.grant();await flush();
   assert.ok(pending.events.includes("track.stop"));assert.equal(pending.captures.length,0);

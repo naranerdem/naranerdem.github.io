@@ -30,6 +30,21 @@
     const n=clamp(Math.ceil(hi)-Math.floor(lo),Math.min(16,total),total);
     return boundedView(total,(lo+hi-n)/2,n);
   }
+  // Vertical screen fractions run downward from the actual upper axis
+  // bound. Keep asymmetric intervals in original PCM amplitude units.
+  function amplitudeSelection(range, a, b) {
+    const {min,max}=range, span=max-min;
+    if(!Number.isFinite(min)||!Number.isFinite(max)||!(span>0)||
+        !Number.isFinite(a)||!Number.isFinite(b))throw new RangeError("Invalid amplitude selection");
+    const top=clamp(Math.min(a,b),0,1), bottom=clamp(Math.max(a,b),0,1);
+    const lo=bottom===1?min:max-bottom*span;
+    const hi=top===0?max:max-top*span;
+    const minSpan=Math.min(1e-5,span);
+    if(hi-lo>=minSpan)return {min:lo,max:hi};
+    if(minSpan===span)return {min,max};
+    const lower=clamp((lo+hi-minSpan)/2,min,max-minSpan);
+    return {min:lower,max:lower+minSpan};
+  }
   function zoomView(total, view, anchor, factor, target=anchor) {
     if(!Number.isFinite(factor)||factor<=0)throw new RangeError("Invalid zoom factor");
     const oldLength=view.last-view.first;
@@ -105,7 +120,7 @@
   }
 
 
-  const api=Object.freeze({clamp,boundedView,selectionView,zoomView,panView,envelopeFrames,waveformEnvelope,waveformScale,encodeWav16});
+  const api=Object.freeze({clamp,boundedView,selectionView,amplitudeSelection,zoomView,panView,envelopeFrames,waveformEnvelope,waveformScale,encodeWav16});
   if(typeof module==="object"&&module.exports)module.exports=api;
   root.WaveformModel=api;
 })(globalThis);
