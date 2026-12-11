@@ -23,6 +23,28 @@
   const state={duration:3, verticalScale:"auto", volume:65, view:null, cursor:0,
     statusKey:"", statusDetail:"", micPending:false, recording:null};
   let recorded=null, pendingMicTicket=0, pendingMicSession=null, drawRequested=false;
+  let micInfo=null;
+  // Local diagnostics only: no device identifiers are displayed or stored.
+  function describeInput(track,rate){
+    let s={};
+    try{s=track?.getSettings?.()||{};}catch(_){}
+    return {label:track?.label||"Нэр тодорхойгүй",rate,trackRate:Number(s.sampleRate)||null,
+      channels:Number(s.channelCount)||null,actualChannels:null,
+      echo:s.echoCancellation,noise:s.noiseSuppression,agc:s.autoGainControl,peak:null,outcome:""};
+  }
+  function renderMicInfo(){
+    const el=$("microphoneInfo");
+    if(!micInfo){el.textContent="";el.hidden=true;return;}
+    const i=micInfo,flag=v=>v===undefined?"?":v?"асаалттай":"унтраалттай";
+    const bits=[i.label,i.rate+" Гц (PCM)"];
+    if(i.trackRate)bits.push("Оролт "+i.trackRate+" Гц");
+    if(i.channels)bits.push(i.channels+" суваг");
+    if(i.actualChannels&&i.actualChannels!==i.channels)bits.push("PCM оролт "+i.actualChannels+" суваг");
+    bits.push("Цуурай дарах: "+flag(i.echo),"Шуугиан дарах: "+flag(i.noise),"Автомат өсгөлт: "+flag(i.agc));
+    if(i.peak!==null)bits.push("Оргил "+(i.peak>0?fixed(20*Math.log10(i.peak),1)+" dBFS":"−∞ dBFS"));
+    if(i.outcome)bits.push(i.outcome);
+    el.textContent=bits.join(" · ");el.hidden=false;
+  }
   const playback={audio:null,url:null,pending:false,ticket:0,timer:null};
   const viewHistory=[];
   const pointers=new Map();
@@ -73,9 +95,12 @@
     $("zoomButton").disabled=busy||!recorded||!state.view;
     $("zoomBackButton").disabled=busy||!state.view||viewHistory.length===0;
     $("zoomBackButton").hidden=!state.view||viewHistory.length<2;
-    const status=state.recording?(state.recording.written?
+    renderProgress();
+  }
+  function renderProgress(){
+    const status=state.recording?(state.recording.started?
       t("recording")+" · "+fixed(state.recording.written/state.recording.sampleRate,1)+" / "+seconds(state.recording.seconds):
-      t("waiting")):state.micPending?t(state.statusKey||"requesting"):
+      state.recording.warming?t("preparing"):t("waiting")):state.micPending?t(state.statusKey||"requesting"):
       (state.statusKey?t(state.statusKey)+((state.statusKey==="recorded"||state.statusKey==="stalled")&&recorded?" ("+seconds(recorded.duration)+")":"")+
       (state.statusDetail?" ["+state.statusDetail+"]":""):"");
     if($("status").textContent!==status)$("status").textContent=status;
@@ -295,7 +320,6 @@
     if (attempt) releaseMedia(attempt);
   }
   function disposeMic(mic) {
-    clearInterval(mic.timer);
     clearTimeout(mic.deadline);
     if (mic.worklet) { mic.worklet.port.onmessage = null; try { mic.worklet.disconnect(); } catch (_) {} }
     if (mic.source) try { mic.source.disconnect(); } catch (_) {}
@@ -307,6 +331,13 @@
     if (state.recording !== mic) return;
     state.recording = null;
     disposeMic(mic); // Stop permission use immediately, before doing any analysis.
+    if(micInfo===mic.info){
+      let peak=0;
+      for(let j=0;j<mic.written;j++)peak=Math.max(peak,Math.abs(mic.buffer[j]));
+      micInfo.peak=mic.written?peak:null;
+      micInfo.outcome=reason==="stalled"?"Бичлэг тасалдсан":"";
+      renderMicInfo();
+    }
     if (mic.written >= Math.round(mic.sampleRate * 0.06)) {
       recorded = { id: "recorded", samples: mic.buffer.slice(0, mic.written), sampleRate: mic.sampleRate,
         duration: mic.written / mic.sampleRate };
@@ -364,9 +395,9 @@
     armStartupTimeout(30000);
     try {
       // Both calls originate in the user gesture (important on mobile browsers).
-      attempt.context = new AudioContextClass();
+      attempt.context = isMac?new AudioContextClass({latencyHint:"balanced"}):new AudioContextClass();
       const resume = Promise.resolve(attempt.context.resume()).then(() => null, error => error);
-      const audio={echoCancellation:false,noiseSuppression:false,autoGainControl:false};
+      const audio={echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:{ideal:1}};
       if(requestedInput)audio.deviceId={exact:requestedInput};
       const permission=navigator.mediaDevices.getUserMedia({audio,video:false});
       attempt.stream = await permission;
@@ -375,6 +406,8 @@
       // If its previously unlabeled default was a Continuity mic, do not
       // proceed to record it or silently open a second microphone.
       const track=attempt.stream.getAudioTracks()[0];
+      micInfo=describeInput(track,attempt.context.sampleRate);
+      renderMicInfo();
       if(!chosenInput&&isMac&&phone(track||{})) {
         state.statusKey="selectMic";state.micPending=false;
         $("settings").open=true;
@@ -388,18 +421,20 @@
       if (resumeError) throw resumeError;
       if (ticket !== pendingMicTicket) return;
       if (!attempt.context.audioWorklet) throw new Error("unsupported");
-      await attempt.context.audioWorklet.addModule("microphone-worklet.js?v=2");
+      await attempt.context.audioWorklet.addModule("microphone-worklet.js?v=3");
       if (ticket !== pendingMicTicket) return;
       if (!Number.isFinite(attempt.context.sampleRate) || attempt.context.sampleRate < 8000 || attempt.context.sampleRate > 192000) throw new Error("unsupported");
       const mic = {
         context: attempt.context, stream: attempt.stream, seconds: state.duration,
         sampleRate: attempt.context.sampleRate,
         buffer: new Float32Array(Math.round(attempt.context.sampleRate * state.duration)),
-        written: 0, source: null, worklet: null, sink: null, timer: null, deadline: null, nextDraw: 0,
+        written: 0, source: null, worklet: null, sink: null, deadline: null, nextDraw: 0,
+        started:false,warming:isMac,info:micInfo,
       };
       mic.worklet = new AudioWorkletNode(mic.context, "sol-short-mic", {
         numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
-        processorOptions: { seconds: state.duration }
+        processorOptions: { seconds: state.duration, warmupFrames:isMac?Math.round(mic.sampleRate*.2):0,
+          chunkFrames:isMac?2048:1024 }
       });
       mic.source = mic.context.createMediaStreamSource(mic.stream);
       mic.sink = mic.context.createGain(); mic.sink.gain.value = 0;
@@ -408,12 +443,21 @@
       mic.worklet.port.onmessage = event => {
         if (state.recording !== mic) return;
         const data = event.data;
-        if (data?.type === "chunk" && data.samples instanceof Float32Array) {
-          const remaining = mic.buffer.length - mic.written;
-          const length = Math.min(remaining, data.samples.length);
-          mic.buffer.set(data.samples.subarray(0, length), mic.written);
+        if(data?.type==="started"){
+          mic.started=true;mic.warming=false;
+          mic.info.actualChannels=Number(data.channels)||null;
+          renderMicInfo();renderProgress();requestDraw();
+        }else if (data?.type === "chunk" && data.samples instanceof Float32Array) {
+          // Do not silently splice missing or duplicated chunks.
+          const remaining=mic.buffer.length-mic.written;
+          if(data.offset!==mic.written||!data.samples.length||data.samples.length>remaining){
+            finishMic(mic,"stalled");return;
+          }
+          const length=data.samples.length;
+          mic.buffer.set(data.samples,mic.written);
           const first=mic.written===0;
-          mic.written += length;
+          mic.started=true;mic.warming=false;
+          mic.written+=length;
           if(mic.written>=mic.buffer.length){finishMic(mic,"limit");return;}
           if(first&&length){
             clearTimeout(mic.deadline);
@@ -423,15 +467,19 @@
           // Coalesce and bound full-waveform redraws to about 20 Hz.
           const now=performance.now();
           if(first||now>=mic.nextDraw){
-            mic.nextDraw=now+50;
-            renderControls();requestDraw();
+            mic.nextDraw=now+(isMac?80:50);
+            renderProgress();requestDraw();
           }
-        } else if (data?.type === "ended") finishMic(mic, data.reason);
+        } else if (data?.type === "ended") {
+          finishMic(mic,data.frames===mic.written?data.reason:"stalled");
+        }
       };
       mic.worklet.onprocessorerror=()=>finishMic(mic,"stalled");
-      mic.stream.getAudioTracks().forEach(track => track.addEventListener("ended", () => {
-        if (state.recording === mic) finishMic(mic,"stalled");
-      }));
+      mic.stream.getAudioTracks().forEach(track=>{
+        const interrupted=()=>{if(state.recording===mic)finishMic(mic,"stalled");};
+        track.addEventListener("ended",interrupted);
+        track.addEventListener("mute",interrupted);
+      });
       state.recording = mic;
       state.micPending = false;
       pendingMicSession = null;
@@ -439,7 +487,8 @@
       attempt.context = null; attempt.stream = null; // Ownership transferred to active mic.
       clearView();
       recorded=null;state.cursor=0;
-      mic.timer = setInterval(() => { renderControls(); requestDraw(); }, 100);
+      // Chunk delivery is the live repaint clock. Do not update unrelated
+      // sliders and layout from a second periodic timer during capture.
       mic.deadline = setTimeout(() => finishMic(mic, "stalled"), 3500);
       renderControls(); requestDraw();
     } catch (error) {
@@ -631,7 +680,7 @@
     clearGesture();stopPlayback();renderControls();requestDraw();
   }
   document.addEventListener("visibilitychange",()=>{if(document.hidden)hide();});
-  window.addEventListener("pagehide",()=>{hide();clearView();recorded=null;state.cursor=0;state.statusKey="";renderControls();});
+  window.addEventListener("pagehide",()=>{hide();clearView();recorded=null;micInfo=null;renderMicInfo();state.cursor=0;state.statusKey="";renderControls();});
   window.addEventListener("resize",requestDraw);
   if(window.ResizeObserver)new window.ResizeObserver(requestDraw).observe($("waveCanvas"));
   renderControls();requestDraw();
