@@ -27,8 +27,11 @@
   const viewHistory=[];
   const pointers=new Map();
   let gesture=null, selection=null;
-  const equalView=(a,b)=>a.first===b.first&&a.last===b.last;
-  const fullView=()=>({first:0,last:recorded.samples.length});
+  let displayedAmplitude={min:-1,max:1};
+  const equalAmplitude=(a,b)=>a===b||(!a&&!b)||Boolean(a&&b&&a.min===b.min&&a.max===b.max);
+  const equalView=(a,b)=>a.first===b.first&&a.last===b.last&&equalAmplitude(a.amplitude,b.amplitude);
+  const fullView=()=>({first:0,last:recorded.samples.length,amplitude:null});
+  const withAmplitude=(view,reference)=>({...view,amplitude:reference.amplitude||null});
   const currentView=()=>state.view||fullView();
   const canZoom=()=>Boolean(recorded&&!state.recording&&!state.micPending);
   function setView(view){
@@ -154,13 +157,24 @@
       }
     }
     const scale=state.verticalScale==="auto"&&!source.samples.length?1:model.waveformScale(Math.min(1,peak),state.verticalScale);
-    const scaleText=state.verticalScale==="auto"?"Автомат (×"+fixed(scale,1)+")":"×"+fixed(scale,1);
+    const amplitude=view.amplitude||{min:-1/scale,max:1/scale};
+    displayedAmplitude=amplitude;
+    const amplitudeSpan=amplitude.max-amplitude.min,plotHeight=bottom-top;
+    const scaleText=view.amplitude?"Сонгосон муж":state.verticalScale==="auto"?"Автомат (×"+fixed(scale,1)+")":"×"+fixed(scale,1);
     if($("verticalScaleReadout").textContent!==scaleText)$("verticalScaleReadout").textContent=scaleText;
+    const y=v=>top+(amplitude.max-v)/amplitudeSpan*plotHeight;
     ctx.lineWidth=1;ctx.strokeStyle="#35414c";
-    for(let i=0;i<=4;i++){const y=top+(bottom-top)*i/4;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();}
+    for(let i=0;i<=4;i++){const gy=top+plotHeight*i/4;ctx.beginPath();ctx.moveTo(left,gy);ctx.lineTo(right,gy);ctx.stroke();}
+    // In an asymmetric crop the middle of the plot need not be zero.
+    if(amplitude.min<0&&amplitude.max>0&&Math.abs(y(0)-mid)>1){
+      ctx.strokeStyle="#52616e";ctx.beginPath();ctx.moveTo(left,y(0));ctx.lineTo(right,y(0));ctx.stroke();
+    }
     ctx.font="12px system-ui, sans-serif";ctx.fillStyle="#b7c4d1";ctx.textAlign="right";
-    ctx.fillText("+"+fixed(1/scale,3),left-6,top+4);ctx.fillText("0",left-6,mid+4);ctx.fillText("−"+fixed(1/scale,3),left-6,bottom+4);
-    const y=v=>mid-scale*v*(bottom-top)/2;
+    const digits=Math.max(3,Math.min(7,Math.ceil(-Math.log10(amplitudeSpan/2))+1));
+    const axisLabel=value=>{const v=Number(value.toFixed(digits));return v===0?"0":(v<0?"−":"+")+fixed(Math.abs(v),digits);};
+    ctx.fillText(axisLabel(amplitude.max),left-6,top+4,left-8);
+    ctx.fillText(axisLabel((amplitude.min+amplitude.max)/2),left-6,mid+4,left-8);
+    ctx.fillText(axisLabel(amplitude.min),left-6,bottom+4,left-8);
     if(available>0){
       ctx.save();ctx.beginPath();ctx.rect(left,top,span,bottom-top);ctx.clip();ctx.beginPath();ctx.strokeStyle="#f1ce70";ctx.lineWidth=1.5;
       if(detail){
@@ -175,12 +189,12 @@
       }
       ctx.stroke();ctx.restore();
     }
-    // A mouse selection spans the amplitude axis: it changes only the
-    // displayed time interval, not the signal or its vertical scale setting.
+    // The visible rectangle is the proposed time/amplitude crop.
     if(selection){
-      const x=left+Math.min(selection.a,selection.b)*span,w=Math.abs(selection.b-selection.a)*span;
-      ctx.fillStyle="rgba(143,217,232,.18)";ctx.fillRect(x,top,w,bottom-top);
-      ctx.strokeStyle="#8fd9e8";ctx.lineWidth=1;ctx.beginPath();ctx.rect(x,top,w,bottom-top);ctx.stroke();
+      const x=left+selection.left*span,w=(selection.right-selection.left)*span;
+      const sy=top+selection.top*plotHeight,h=(selection.bottom-selection.top)*plotHeight;
+      ctx.fillStyle="rgba(143,217,232,.18)";ctx.fillRect(x,sy,w,h);
+      ctx.strokeStyle="#8fd9e8";ctx.lineWidth=1;ctx.beginPath();ctx.rect(x,sy,w,h);ctx.stroke();
     }
     const playTime=playback.audio?state.cursor:state.recording?source.available:null;
     if(playTime!==null&&playTime>=start&&playTime<=end){
@@ -189,7 +203,8 @@
       ctx.beginPath();ctx.moveTo(x,top);ctx.lineTo(x,bottom);ctx.stroke();
     }
     ctx.fillStyle="#b7c4d1";ctx.font="12px system-ui, sans-serif";
-    const ticks=width<420?2:4,ms=Boolean(state.view)&&duration<.2;
+    const timeZoom=view.first!==full.first||view.last!==full.last;
+    const ticks=width<420?2:4,ms=timeZoom&&duration<.2;
     const precision=ms?Math.max(1,Math.min(3,Math.ceil(-Math.log10(duration*1000/ticks))+1)):
       Math.max(2,Math.min(5,Math.ceil(-Math.log10(duration/ticks))+1));
     for(let i=0;i<=ticks;i++){
@@ -198,9 +213,9 @@
       ctx.fillText(fixed(ms?time*1000:time,precision)+(ms?" мсек":" сек"),left+span*i/ticks,height-7);
     }
     if(!source.samples.length&&!state.recording){ctx.textAlign="center";ctx.fillText("Бичих товчийг дарна уу",left+span/2,mid-20);}
-    $("waveCaption").textContent=(state.view?fixed(start,5)+"–"+fixed(end,5)+" сек":"0–"+seconds(source.duration))+
+    $("waveCaption").textContent=(timeZoom?fixed(start,5)+"–"+fixed(end,5)+" сек":"0–"+seconds(source.duration))+
       (playTime!==null?" · "+seconds(playTime):"");
-    $("waveHint").textContent=state.recording?"Бичиж байна":!recorded?"":state.view?"Чирж сонгоно · Хоёр хуруугаар томруулж, шилжүүлнэ":"Чирж сонгоно · Хоёр хуруугаар томруулна";
+    $("waveHint").textContent=state.recording?"Бичиж байна":!recorded?"":"Муж сонгож томруулна · Хоёр хуруугаар хугацааг томруулна";
   }
   function requestDraw(){if(drawRequested)return;drawRequested=true;requestAnimationFrame(()=>{drawRequested=false;drawWave();});}
   function followPlayback(audio) {
@@ -459,12 +474,26 @@
   }
   function editView(next){
     const before=currentView();
-    updateView(next);rememberView(before);renderControls();
+    updateView(withAmplitude(next,before));rememberView(before);renderControls();
   }
   function point(event){
     const g=plotGeometry($("waveCanvas")),x=event.clientX-g.rect.left,y=event.clientY-g.rect.top;
     return {x,y,f:model.clamp((x-g.left)/(g.right-g.left),0,1),
+      v:model.clamp((y-g.top)/(g.bottom-g.top),0,1),
       inside:x>=g.left&&x<=g.right&&y>=g.top&&y<=g.bottom};
+  }
+  function selectionRectangle(origin,p){
+    const g=plotGeometry($("waveCanvas"));
+    const horizontal=Math.abs(p.f-origin.f)*(g.right-g.left)>=6;
+    const vertical=Math.abs(p.v-origin.v)*(g.bottom-g.top)>=6;
+    if(!horizontal&&!vertical)return null;
+    return {
+      horizontal,vertical,
+      left:horizontal?Math.min(origin.f,p.f):0,
+      right:horizontal?Math.max(origin.f,p.f):1,
+      top:vertical?Math.min(origin.v,p.v):0,
+      bottom:vertical?Math.max(origin.v,p.v):1
+    };
   }
   function pinchInfo(){
     const [a,b]=[...pointers.values()];
@@ -481,8 +510,8 @@
     pointers.set(event.pointerId,p);
     try{canvas.setPointerCapture(event.pointerId);}catch(_){}
     if(!gesture){
-      gesture={before:currentView(),base:currentView(),touch:event.pointerType==="touch",origin:p,mode:event.pointerType==="touch"?"pan":"select"};
-      if(!gesture.touch)selection={a:p.f,b:p.f};
+      gesture={before:currentView(),base:currentView(),amplitude:displayedAmplitude,touch:event.pointerType==="touch",origin:p,mode:event.pointerType==="touch"?"pan":"select"};
+      selection=null;
     }else{
       gesture.base=currentView();gesture.mode="pinch";gesture.pinch=pinchInfo();selection=null;
     }
@@ -494,12 +523,12 @@
     const p=point(event);pointers.set(event.pointerId,p);
     if(gesture.mode==="pinch"&&pointers.size===2){
       const now=pinchInfo(),initial=gesture.pinch;
-      updateView(model.zoomView(recorded.samples.length,gesture.base,initial.anchor,now.distance/initial.distance,now.anchor));
+      updateView(withAmplitude(model.zoomView(recorded.samples.length,gesture.base,initial.anchor,now.distance/initial.distance,now.anchor),gesture.base));
     }else if(gesture.mode==="pan"){
       const delta=(gesture.origin.f-p.f)*(gesture.base.last-gesture.base.first);
-      if(Math.abs(p.x-gesture.origin.x)>=3||gesture.moved){gesture.moved=true;updateView(model.panView(recorded.samples.length,gesture.base,delta));}
+      if(Math.abs(p.x-gesture.origin.x)>=3||gesture.moved){gesture.moved=true;updateView(withAmplitude(model.panView(recorded.samples.length,gesture.base,delta),gesture.base));}
     }else if(gesture.mode==="select"){
-      selection={a:gesture.origin.f,b:p.f};requestDraw();
+      selection=selectionRectangle(gesture.origin,p);requestDraw();
     }
   });
   function endPointer(event){
@@ -507,8 +536,19 @@
     const p=point(event),g=gesture;
     pointers.delete(event.pointerId);
     if(g.mode==="select"&&canZoom()){
-      const span=plotGeometry(canvas).right-LEFT;
-      if(Math.abs(p.f-g.origin.f)*span>=6)setView(model.selectionView(recorded.samples.length,g.base,g.origin.f,p.f));
+      const rectangle=selectionRectangle(g.origin,p);
+      if(rectangle){
+        const time=rectangle.horizontal?model.selectionView(recorded.samples.length,g.base,rectangle.left,rectangle.right):g.base;
+        let amplitude=g.base.amplitude;
+        if(rectangle.vertical){
+          const range=model.amplitudeSelection(g.amplitude,rectangle.top,rectangle.bottom);
+          if(!equalAmplitude(range,g.amplitude))amplitude=range;
+          // A two-dimensional drag covering the full height freezes the
+          // visible amplitude limits, even if Auto would otherwise rescale.
+          else if(rectangle.horizontal)amplitude=g.amplitude;
+        }
+        setView({...time,amplitude});
+      }
     }
     if(pointers.size===1&&g.touch){
       g.base=currentView();g.origin=[...pointers.values()][0];g.mode="pan";g.moved=false;
@@ -563,7 +603,25 @@
     $("volumeReadout").textContent=state.volume+"%";
   });
   $("verticalScaleSlider").addEventListener("input",event=>{
-    const v=Number(event.target.value);if(Number.isInteger(v)&&v>=0&&v<=50)state.verticalScale=v===0?"auto":String(v);
+    const v=Number(event.target.value);
+    if(Number.isInteger(v)&&v>=0&&v<=50){
+      state.verticalScale=v===0?"auto":String(v);
+      // Explicit scale changes replace the vertical crop, but keep the
+      // time window and any distinct previous time windows.
+      clearGesture();
+      if(recorded){
+        setView({...currentView(),amplitude:null});
+        const history=viewHistory.map(view=>({...view,amplitude:null}));
+        viewHistory.length=0;
+        if(state.view){
+          for(const view of history){
+            if(!viewHistory.length||!equalView(viewHistory[viewHistory.length-1],view))viewHistory.push(view);
+          }
+          while(viewHistory.length&&equalView(viewHistory[viewHistory.length-1],currentView()))viewHistory.pop();
+        }
+      }
+      renderControls();
+    }
     requestDraw();
   });
   function hide(){
