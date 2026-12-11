@@ -55,7 +55,7 @@ const run=async(read,assert)=>{
   const recorderHtml=read("sound-waveform/index.html");
   assert.ok(recorderHtml.indexOf('id="volumeSlider"')<recorderHtml.indexOf('id="settings"'));
   assert.match(recorderHtml.slice(recorderHtml.indexOf('id="settings"')),/id="verticalScaleSlider"/);
-  function harness(kind,{permissionPending=false,devices=[],platform="",trackLabel=""}={}){
+  function harness(kind,{permissionPending=false,devices=[],platform="",trackLabel="",trackSettings={},maxTouchPoints=0}={}){
     const elements=new Map(),frames=[],timers=new Map(),events=[],media=[],captures=[];
     let next=0,grant,clock=0;
     const timeouts=new Map(),constraints=[],strokes=[];
@@ -77,10 +77,12 @@ const run=async(read,assert)=>{
         });
       }return elements.get(id);
     };
-    const track={label:trackLabel,stop(){events.push("track.stop");},addEventListener(){}},stream={getTracks(){return[track];},getAudioTracks(){return[track];}};
+    const trackEvents=new Map(),contexts=[];
+    const track={label:trackLabel,getSettings(){return trackSettings;},stop(){events.push("track.stop");},
+      addEventListener(k,f){trackEvents.set(k,f);}},stream={getTracks(){return[track];},getAudioTracks(){return[track];}};
     const param=()=>({setValueAtTime(){},setTargetAtTime(){},cancelScheduledValues(){}});
     class AudioContext{
-      constructor(){this.sampleRate=48000;this.currentTime=0;this.state="suspended";this.destination={};this.audioWorklet={addModule:async()=>{}};}
+      constructor(options){contexts.push(options||{});this.sampleRate=48000;this.currentTime=0;this.state="suspended";this.destination={};this.audioWorklet={addModule:async()=>{}};}
       resume(){this.state="running";return Promise.resolve();}
       close(){this.state="closed";events.push("context.close");return Promise.resolve();}
       createOscillator(){return {type:"",frequency:param(),connect(){},disconnect(){},start(){events.push("osc.start");},stop(){events.push("osc.stop");}};}
@@ -96,12 +98,12 @@ const run=async(read,assert)=>{
       media.push(a);return a;}};
     const raf=f=>frames.push(f), timer=f=>{const i=++next;timers.set(i,f);return i;},clear=i=>timers.delete(i);
     const window={PitchModel:pitch,WaveformModel:wave,AudioContext,AudioWorkletNode,devicePixelRatio:1,requestAnimationFrame:raf,addEventListener(){}};
-    const navigator={platform,mediaDevices:{enumerateDevices:async()=>devices,getUserMedia(c){constraints.push(c);events.push("mic.permission");return permissionPending?new Promise(r=>{grant=r;}):Promise.resolve(stream);}}};
+    const navigator={platform,maxTouchPoints,mediaDevices:{enumerateDevices:async()=>devices,getUserMedia(c){constraints.push(c);events.push("mic.permission");return permissionPending?new Promise(r=>{grant=r;}):Promise.resolve(stream);}}};
     const timeout=f=>{const i=++next;timeouts.set(i,f);return i;},clearTimeoutTest=i=>timeouts.delete(i);
     const URL={createObjectURL(){return "blob:test";},revokeObjectURL(){events.push("url.revoke");}};
     Function("window","document","navigator","AudioWorkletNode","URL","Blob","requestAnimationFrame","setInterval","clearInterval","setTimeout","clearTimeout","performance",read(kind+"/app.js"))(window,document,navigator,AudioWorkletNode,URL,globalThis.Blob||function(){},raf,timer,clear,timeout,clearTimeoutTest,{now:()=>clock});
     const draw=()=>{for(const f of frames.splice(0))f();};
-    return {element,draw,events,captures,media,constraints,strokes,selections,labels,trace,grant:()=>grant(stream),advance(ms){clock+=ms;},expire(){for(const f of [...timeouts.values()])f();draw();},tick(seconds){for(const a of media)a.currentTime=seconds;for(const f of [...timers.values()])f();draw();}};
+    return {element,draw,events,captures,media,constraints,strokes,selections,labels,trace,contexts,trackEvent:k=>trackEvents.get(k)?.(),grant:()=>grant(stream),advance(ms){clock+=ms;},expire(){for(const f of [...timeouts.values()])f();draw();},tick(seconds){for(const a of media)a.currentTime=seconds;for(const f of [...timers.values()])f();draw();}};
   }
   const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
   const p=harness("sound-pitch");p.draw();
@@ -118,12 +120,12 @@ const run=async(read,assert)=>{
   assert.equal(r.captures.length,1);assert.equal(r.captures[0].options.processorOptions.seconds,4);
   assert.equal(r.element("durationSlider").disabled,true);
   r.draw();const initialStrokes=r.strokes.length;
-  r.captures[0].port.onmessage({data:{type:"chunk",samples}});
+  r.captures[0].port.onmessage({data:{type:"chunk",offset:0,samples}});
   r.draw();assert.ok(r.strokes.length>initialStrokes);
   assert.match(r.element("waveCaption").textContent,/0\.1 сек/);
   assert.match(r.element("status").textContent,/Бичиж байна · 0\.1 \/ 4 сек/);
   r.advance(100);
-  r.captures[0].port.onmessage({data:{type:"chunk",samples}});
+  r.captures[0].port.onmessage({data:{type:"chunk",offset:samples.length,samples}});
   r.draw();assert.match(r.element("waveCaption").textContent,/0\.2 сек/);
   r.element("recordButton").fire("pointerdown");r.element("recordButton").fire("click");
   assert.ok(r.events.includes("track.stop"));assert.equal(r.events.filter(e=>e==="mic.permission").length,1);
@@ -217,20 +219,54 @@ const run=async(read,assert)=>{
   rect(18,.25,.1,.75,.4);checkAxis(.1,.4);
   r.element("recordButton").fire("click");await flush();r.draw();
   assert.equal(r.element("zoomButton").disabled,true);
-  r.captures[1].port.onmessage({data:{type:"chunk",samples}});
+  r.captures[1].port.onmessage({data:{type:"chunk",offset:0,samples}});
   r.element("recordButton").fire("click");r.draw();assert.equal(caption(),"0–0.1 сек");checkAxis(-.5,.5);
   const pending=harness("sound-waveform",{permissionPending:true});
   pending.element("recordButton").fire("click");pending.element("recordButton").fire("click");pending.grant();await flush();
   assert.ok(pending.events.includes("track.stop"));assert.equal(pending.captures.length,0);
   const inputs=[{kind:"audioinput",deviceId:"default",label:"iPhone Microphone"},{kind:"audioinput",deviceId:"iphone",label:"iPhone Microphone"},{kind:"audioinput",deviceId:"internal",label:"MacBook Pro Microphone"}];
-  const mac=harness("sound-waveform",{platform:"MacIntel",devices:inputs,trackLabel:"MacBook Pro Microphone"});
+  const mac=harness("sound-waveform",{platform:"MacIntel",devices:inputs,trackLabel:"MacBook Pro Microphone",
+    trackSettings:{sampleRate:44100,channelCount:2,echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
   await flush();mac.element("recordButton").fire("click");await flush();
   assert.equal(mac.constraints[0].audio.deviceId.exact,"internal");
-  mac.element("recordButton").fire("click");
+  assert.equal(mac.constraints[0].audio.channelCount.ideal,1);
+  assert.equal(mac.constraints[0].audio.echoCancellation,false);
+  assert.equal(mac.constraints[0].audio.noiseSuppression,false);
+  assert.equal(mac.constraints[0].audio.autoGainControl,false);
+  assert.equal(mac.contexts[0].latencyHint,"balanced");
+  assert.equal(mac.captures[0].options.processorOptions.warmupFrames,9600);
+  assert.equal(mac.captures[0].options.processorOptions.chunkFrames,2048);
+  assert.match(mac.element("status").textContent,/бэлдэж байна/);
+  assert.match(mac.element("microphoneInfo").textContent,/MacBook Pro Microphone/);
+  assert.match(mac.element("microphoneInfo").textContent,/44100 Гц/);
+  assert.match(mac.element("microphoneInfo").textContent,/48000 Гц/);
+  mac.captures[0].port.onmessage({data:{type:"started",channels:2}});
+  assert.match(mac.element("status").textContent,/Бичиж байна/);
+  mac.captures[0].port.onmessage({data:{type:"chunk",offset:0,samples}});
+  mac.trackEvent("mute");mac.draw();
+  assert.match(mac.element("status").textContent,/Бичлэг тасалдлаа/);
+  assert.match(mac.element("microphoneInfo").textContent,/−?[-0-9.]+ dBFS/);
+  assert.equal(mac.element("playButton").disabled,false);
   mac.element("microphoneSelect").fire("change",{value:"iphone"});
   mac.element("recordButton").fire("click");await flush();
   assert.equal(mac.constraints[1].audio.deviceId.exact,"iphone");
   mac.element("recordButton").fire("click");
+  // Phones retain the original capture timing and ordinary audio context.
+  const ipad=harness("sound-waveform",{platform:"MacIntel",maxTouchPoints:5,trackLabel:"iPad Microphone"});
+  ipad.element("recordButton").fire("click");await flush();
+  assert.equal(ipad.captures[0].options.processorOptions.warmupFrames,0);
+  assert.equal(ipad.captures[0].options.processorOptions.chunkFrames,1024);
+  assert.equal(ipad.contexts[0].latencyHint,undefined);
+  ipad.element("recordButton").fire("click");
+  // An offset discontinuity must not be silently spliced into a valid take.
+  const missing=harness("sound-waveform");
+  missing.element("recordButton").fire("click");await flush();
+  const port=missing.captures[0].port;
+  port.onmessage({data:{type:"chunk",offset:0,samples}});
+  port.onmessage({data:{type:"chunk",offset:samples.length+1024,samples}});
+  missing.draw();assert.equal(missing.element("waveCaption").textContent,"0–0.1 сек");
+  assert.match(missing.element("status").textContent,/Бичлэг тасалдлаа/);
+  assert.ok(missing.events.includes("track.stop"));
   const phoneDefault=harness("sound-waveform",{platform:"MacIntel",devices:[],trackLabel:"iPhone Microphone"});
   phoneDefault.element("recordButton").fire("click");await flush();
   assert.ok(phoneDefault.events.includes("track.stop"));assert.equal(phoneDefault.captures.length,0);
@@ -254,6 +290,35 @@ const run=async(read,assert)=>{
   const noInput=new Processor({processorOptions:{seconds:1}});
   for(let i=0;i<100;i++)assert.equal(noInput.process([[]],[[new Float32Array(128)]]),true);
   assert.equal(noInput.total,0);assert.equal(noInput.port.messages.length,0);
+  // Mac pre-roll neither adds silent frames nor reduces the timed duration.
+  const warmed=new Processor({processorOptions:{seconds:1,warmupFrames:1600,chunkFrames:2048}});
+  const stereo=[[new Float32Array(128).fill(.25),new Float32Array(128).fill(-.25)]];
+  for(let i=0;i<12;i++)assert.equal(warmed.process(stereo,[[new Float32Array(128)]]),true);
+  assert.equal(warmed.total,0);assert.equal(warmed.port.messages.length,0);
+  while(warmed.process(stereo,[[new Float32Array(128)]])){}
+  assert.equal(warmed.total,8000);
+  const chunks=warmed.port.messages.filter(m=>m.type==="chunk");
+  let offset=0;
+  for(const chunk of chunks){assert.equal(chunk.offset,offset);assert.ok(chunk.samples.every(v=>v===.25));offset+=chunk.samples.length;}
+  assert.equal(offset,8000);
+  assert.equal(warmed.port.messages[0].type,"started");
+  // Missing input after capture begins ends at the last contiguous sample.
+  const gap=new Processor({processorOptions:{seconds:1}});
+  gap.process([[new Float32Array(128).fill(.1)]],[[new Float32Array(128)]]);
+  assert.equal(gap.process([[]],[[new Float32Array(128)]]),false);
+  assert.equal(gap.port.messages.at(-1).reason,"stalled");
+  assert.equal(gap.port.messages.at(-1).frames,128);
+  // Exercise a discontinuous AudioWorklet currentFrame explicitly.
+  const frame={value:0};let TimedProcessor;
+  Function("AudioWorkletProcessor","sampleRate","registerProcessor","frame",
+    read("sound-waveform/microphone-worklet.js").replace(/typeof currentFrame==="number"\?currentFrame:null/,"frame.value")
+  )(AudioWorkletProcessor,8000,(_n,P)=>{TimedProcessor=P;},frame);
+  const discontinuous=new TimedProcessor({processorOptions:{seconds:1}});
+  assert.equal(discontinuous.process(stereo,[[new Float32Array(128)]]),true);
+  frame.value=256;
+  assert.equal(discontinuous.process(stereo,[[new Float32Array(128)]]),false);
+  assert.equal(discontinuous.port.messages.at(-1).frames,128);
+  assert.equal(discontinuous.port.messages.at(-1).reason,"stalled");
   const partial=new Processor({processorOptions:{seconds:3}});partial.process([[new Float32Array(128)]],[[new Float32Array(128)]]);
   partial.port.onmessage({data:{type:"stop"}});assert.equal(partial.port.messages.find(m=>m.type==="ended").frames,128);
 };
